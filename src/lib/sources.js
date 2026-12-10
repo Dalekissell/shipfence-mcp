@@ -69,7 +69,8 @@ export async function fetchIncidents(requester, policy, baseUrl) {
     return { ok: true, items, truncated };
   } catch (e) {
     // Sites without JSM have no Incident issue type: JQL returns 400. Surface it plainly.
-    return { ok: false, items: [], error: e.message };
+    const hint = / 400$/.test(e.message) ? '; is Jira Service Management installed with an Incident issue type?' : '';
+    return { ok: false, items: [], error: `${e.message}${hint}` };
   }
 }
 
