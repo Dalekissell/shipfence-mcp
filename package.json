@@ -1,0 +1,28 @@
+{
+  "name": "shipfence-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Deterministic release-readiness gate for Jira, JSM and Confluence, exposed as a Jira panel and a Rovo MCP server.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test --experimental-test-module-mocks test/*.test.js",
+    "lint": "forge lint",
+    "gate": "npm test && node scripts/lint-local.mjs",
+    "lint:local": "node scripts/lint-local.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@forge/api": "^8.6.0",
+    "@forge/bridge": "^7.5.0",
+    "@forge/kvs": "^2.1.4",
+    "@forge/react": "^12.6.1",
+    "@forge/resolver": "^2.0.2",
+    "react": "^18.3.1"
+  },
+  "devDependencies": {
+    "@forge/cli": "^16.1.0"
+  }
+}
