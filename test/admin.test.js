@@ -303,6 +303,8 @@ describe('admin resolver', () => {
   test('reset removes the stored policy, falls back to the variable and defaults, and is recorded', async () => {
     process.env.SHIPFENCE_POLICY = JSON.stringify({ maxStaleDocDays: 14 });
     await invoke('savePolicy', { policy: form({ maxStaleDocDays: '7', failClosed: false }) });
+    // History is ordered by its millisecond timestamp, so the two changes must not share one.
+    await new Promise((resolve) => setTimeout(resolve, 5));
     const res = await invoke('resetPolicy');
     assert.equal(res.ok, true);
     assert.equal(store.has('policy:v1'), false);
