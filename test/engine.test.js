@@ -53,6 +53,22 @@ describe('policy defaults', () => {
     assert.deepEqual(invalid.sort(), ['blockOnActiveP1', 'maxOpenBlockers', 'maxStaleDocDays']);
     assert.equal('extra' in policy, false);
   });
+  test('empty or non-string lists fall back to defaults and are reported', () => {
+    const { policy, invalid } = normalizePolicy({ blockerPriorities: [], blockerLabels: [''], incidentIssueTypes: [1], incidentProjectKeys: ['bad key'] });
+    assert.deepEqual(policy.blockerPriorities, ['Highest', 'Blocker']);
+    assert.deepEqual(policy.blockerLabels, ['security-critical']);
+    assert.deepEqual(policy.incidentIssueTypes, ['Incident', '[System] Incident']);
+    assert.deepEqual(policy.incidentProjectKeys, []);
+    assert.deepEqual(invalid.sort(), ['blockerLabels', 'blockerPriorities', 'incidentIssueTypes', 'incidentProjectKeys']);
+  });
+  test('an empty blocker list can never switch the blocker rule off', () => {
+    const r = evaluateGate(cleanInput({ policy: { blockerPriorities: [], blockerLabels: [] }, issues: [{ key: 'A-1', priority: 'Highest', statusCategory: 'x' }] }));
+    assert.equal(r.verdict, 'BLOCK');
+  });
+  test('a returned policy is a copy: changing it does not change the defaults', () => {
+    normalizePolicy({}).policy.blockerLabels.push('x');
+    assert.deepEqual(normalizePolicy({}).policy.blockerLabels, ['security-critical']);
+  });
   test('defaults are frozen', () => {
     assert.throws(() => { DEFAULT_POLICY.maxOpenBlockers = 5; });
   });
@@ -149,6 +165,15 @@ describe('Rule 2 NO_ACTIVE_INCIDENTS', () => {
   test('severity derived from priority when not given', () => {
     assert.equal(evaluateIncidents([inc({ priority: 'Highest' })], P, 'payments').status, 'BLOCK');
   });
+  test('a site with no incident issue type is stated in the rule result, not hidden', () => {
+    const r = evaluateIncidents([], P, 'payments', { incidents: { ok: true, notApplicable: true } });
+    assert.equal(r.status, 'PASS');
+    assert.equal(r.code, 'NO_INCIDENT_TYPE');
+    assert.match(r.message, /Not checked/);
+  });
+  test('an incident matches the service through a component as well as a label', () => {
+    assert.equal(evaluateIncidents([inc({ severity: 'P1', services: ['Payments'] })], P, 'payments').status, 'BLOCK');
+  });
   test('failed incident lookup fails closed', () => {
     assert.equal(evaluateIncidents([], P, 'payments', { incidents: { ok: false, error: 'x' } }).status, 'BLOCK');
   });
@@ -172,6 +197,10 @@ describe('Rule 3 RUNBOOK_FRESHNESS', () => {
     const r = evaluateRunbook([{ title: 'r', lastUpdated: daysAgo(31) }], P, NOW);
     assert.equal(r.status, 'WARN');
     assert.match(r.message, /31 day/);
+  });
+  test('age counts whole days: 30.9 days passes, 31.0 warns', () => {
+    assert.equal(evaluateRunbook([{ title: 'r', lastUpdated: daysAgo(30.9) }], P, NOW).status, 'PASS');
+    assert.equal(evaluateRunbook([{ title: 'r', lastUpdated: daysAgo(31.0) }], P, NOW).status, 'WARN');
   });
   test('uses the freshest of several runbooks', () => {
     const r = evaluateRunbook([{ title: 'old', lastUpdated: daysAgo(90) }, { title: 'new', lastUpdated: daysAgo(2) }], P, NOW);
@@ -257,6 +286,13 @@ describe('buildOverride', () => {
       assert.throws(() => buildOverride(req({ expiresHours: h })), /expiresHours/);
     }
   });
+  test('accepts exactly 1 and exactly maxOverrideHours; rejects one past either end', () => {
+    assert.equal(buildOverride(req({ expiresHours: 1 })).expiresAt, hoursFromNow(1));
+    assert.equal(buildOverride(req({ expiresHours: 72 })).expiresAt, hoursFromNow(72));
+    assert.throws(() => buildOverride(req({ expiresHours: 73 })), /expiresHours/);
+    assert.throws(() => buildOverride(req({ expiresHours: 0 })), /expiresHours/);
+    assert.equal(buildOverride(req({ expiresHours: 4 }), { maxOverrideHours: 4 }).expiresAt, hoursFromNow(4));
+  });
   test('respects a custom maxOverrideHours', () => {
     assert.throws(() => buildOverride(req({ expiresHours: 5 }), { maxOverrideHours: 4 }), /1 to 4/);
   });
@@ -321,6 +357,7 @@ describe('evaluateGate aggregate', () => {
     assert.equal(r.failedRules.length, 1);
     assert.equal(r.override.approver, 'Ana');
     assert.equal(r.override.expiresAt, hoursFromNow(2));
+    assert.equal(r.override.recordedBy, null);
     assert.match(r.rules.find((x) => x.rule === RULES.OVERRIDE_CHECK).message, /Ana/);
   });
   test('expired override does not apply', () => {
@@ -399,12 +436,34 @@ describe('override coverage: an override never excuses a new failure', () => {
     }));
     assert.equal(r.verdict, 'BLOCK');
   });
-  test('an override for an unreadable source does not cover real blockers found later', () => {
-    const covers = [{ rule: 'NO_OPEN_BLOCKERS', code: 'SOURCE_UNAVAILABLE', ids: [] }];
-    const down = evaluateGate(cleanInput({ sources: { jira: { ok: false, error: '503' } }, overrides: [ovr(covers)] }));
-    assert.equal(down.verdictLabel, 'PASS (OVERRIDDEN)');
-    const back = evaluateGate(cleanInput({ issues: [A1], overrides: [ovr(covers)] }));
-    assert.equal(back.verdict, 'BLOCK');
+  test('an unreadable source can never be overridden, whatever the override claims to cover', () => {
+    const claims = [
+      [{ rule: 'NO_OPEN_BLOCKERS', code: 'SOURCE_UNAVAILABLE', ids: [] }],
+      COVER_A1,
+    ];
+    for (const covers of claims) {
+      const r = evaluateGate(cleanInput({ sources: { jira: { ok: false, error: '503' } }, overrides: [ovr(covers)] }));
+      assert.equal(r.verdict, 'BLOCK');
+      assert.equal(r.override, null);
+      assert.match(r.rules.find((x) => x.rule === RULES.OVERRIDE_CHECK).message, /never cover/);
+    }
+  });
+  test('coverageFor leaves unreadable sources out, so such an override cannot even be built', () => {
+    const r = evaluateGate(cleanInput({ sources: { jira: { ok: false }, confluence: { ok: false } } }));
+    assert.equal(r.verdict, 'BLOCK');
+    assert.deepEqual(coverageFor(r.rules), []);
+    assert.throws(() => buildOverride({ target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', expiresHours: 1, now: NOW, id: 'x', covers: coverageFor(r.rules) }), /nothing to override/);
+  });
+  test('coverage is per rule: an override for blockers does not excuse a missing runbook', () => {
+    const r = evaluateGate(cleanInput({ docs: [], overrides: [ovr(COVER_A1)] }));
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(r.override, null);
+  });
+  test('coverage is per reason: same rule, different reason code is not covered', () => {
+    const blocking = [{ rule: 'NO_ACTIVE_INCIDENTS', status: 'BLOCK', code: 'ACTIVE_P1', evidence: [] }];
+    assert.equal(overrideCovers(ovr([{ rule: 'NO_ACTIVE_INCIDENTS', code: 'ACTIVE_P2', ids: [] }]), blocking), false);
+    assert.equal(overrideCovers(ovr([{ rule: 'NO_OPEN_BLOCKERS', code: 'ACTIVE_P1', ids: [] }]), blocking), false);
+    assert.equal(overrideCovers(ovr([{ rule: 'NO_ACTIVE_INCIDENTS', code: 'ACTIVE_P1', ids: [] }]), blocking), true);
   });
   test('a missing-runbook override does not cover blockers', () => {
     const covers = [{ rule: 'RUNBOOK_FRESHNESS', code: 'NO_RUNBOOK', ids: [] }];

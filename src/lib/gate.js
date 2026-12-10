@@ -1,4 +1,8 @@
 // Shared gate runner used by the Jira panel resolver and the MCP actions.
+//
+// `reader` is always api.asApp(): the verdict must be complete and the same for every
+// caller, so it never depends on what one person can see. What each caller is then shown
+// is limited separately (policy/redact.js). `writer` posts the audit comment.
 
 import { randomUUID } from 'node:crypto';
 import { evaluateGate, buildOverride, coverageFor } from '../policy/engine.js';
@@ -15,30 +19,49 @@ export class ForbiddenError extends Error {
   }
 }
 
-export async function runGate(rawInput, { requester, now = new Date() }) {
+/**
+ * Work out what is being gated. For an issue, the issue's own fix version and service win:
+ * a caller cannot narrow the check to a different release or service and hide a blocker or
+ * an incident. Caller-supplied values only fill a gap the issue leaves, and that is flagged.
+ */
+async function resolveScope(rawInput, reader) {
   let scope = parseGateInput(rawInput);
-  if (scope.issueKey && (!scope.releaseTag || !scope.serviceName)) {
-    // Gate an issue against its own release and service unless the caller said otherwise.
-    const ctx = await issueContext(requester, scope.issueKey);
-    // A label or version with unusual characters is skipped rather than breaking the gate.
-    for (const field of ['releaseTag', 'serviceName']) {
-      if (scope[field] || !ctx[field]) continue;
+  const notes = [];
+  if (!scope.issueKey) return { scope, notes };
+
+  const ctx = await issueContext(reader, scope.issueKey);
+  const supplied = { releaseTag: scope.releaseTag, serviceName: scope.serviceName };
+  scope = { ...scope, releaseTag: null, serviceName: null };
+  for (const field of ['releaseTag', 'serviceName']) {
+    if (ctx[field]) {
       try {
         scope = parseGateInput({ ...scope, [field]: ctx[field] });
+        continue;
       } catch {
-        /* keep scope without this field */
+        // The issue's value has characters the gate will not put in a query: check wider instead.
+        notes.push({ rule: 'SCOPE', message: `The issue's ${field} could not be used; the check was not narrowed by it.` });
+        continue;
       }
     }
+    if (supplied[field]) {
+      scope = parseGateInput({ ...scope, [field]: supplied[field] });
+      notes.push({ rule: 'SCOPE', message: `${field} "${supplied[field]}" was supplied by the caller, not read from ${scope.issueKey}.` });
+    }
   }
+  return { scope, notes };
+}
+
+export async function runGate(rawInput, { reader, now = new Date() }) {
+  const { scope, notes } = await resolveScope(rawInput, reader);
   const target = gateTarget(scope);
   const storedPolicy = await loadStoredPolicy();
   const { policy } = normalizePolicy(storedPolicy);
 
-  const baseUrl = await jiraBaseUrl(requester);
+  const baseUrl = await jiraBaseUrl(reader);
   const [blockers, incidents, runbooks, overrides] = await Promise.all([
-    fetchBlockers(requester, scope, baseUrl),
-    fetchIncidents(requester, policy, baseUrl),
-    fetchRunbooks(requester, scope),
+    fetchBlockers(reader, scope, baseUrl),
+    fetchIncidents(reader, policy, baseUrl),
+    fetchRunbooks(reader, scope),
     loadOverrides(target, now),
   ]);
 
@@ -53,35 +76,35 @@ export async function runGate(rawInput, { requester, now = new Date() }) {
     overrides,
     sources: {
       jira: { ok: blockers.ok, error: blockers.error },
-      incidents: { ok: incidents.ok, error: incidents.error },
+      incidents: { ok: incidents.ok, error: incidents.error, notApplicable: incidents.notApplicable === true },
       confluence: { ok: runbooks.ok, error: runbooks.error },
     },
   });
 
-  if (incidents.note) result.warnings.push({ rule: 'COVERAGE', message: incidents.note });
+  result.warnings.push(...notes);
   return { ...result, scope };
 }
 
 /**
  * Record an audited override on an issue.
  *
- * `canEdit(issueKey)` is required: both entry points must prove the person has Edit Issues
- * on the issue. The override is bound to the failures blocking the gate right now, so it
- * cannot be recorded on a gate that is not blocked and never excuses a later, new failure.
+ * `canEdit(issueKey)` is required: each entry point must prove the person may do this.
+ * The override is bound to the failures blocking the gate right now, as read from the
+ * issue's own scope, so it cannot be recorded on a gate that is not blocked and never
+ * excuses a later, new failure.
  *
  * The Jira comment is posted before the record is stored. If storing fails, the gate stays
  * closed (fail safe) rather than an override existing with no audit trail.
  */
-export async function recordOverride(rawInput, { requester, canEdit, now = new Date(), recordedBy = null }) {
-  const scope = parseGateInput({ issueKey: rawInput.issueKey });
-  if (!scope.issueKey) throw new ForbiddenError('Overrides are recorded on a Jira issue. Give an issue key.');
-  if (typeof canEdit !== 'function' || !(await canEdit(scope.issueKey))) {
-    throw new ForbiddenError(`You need the Edit Issues permission on ${scope.issueKey} to record an override.`);
+export async function recordOverride(rawInput, { reader, writer, canEdit, now = new Date(), recordedBy = null }) {
+  const { issueKey } = parseGateInput({ issueKey: rawInput.issueKey });
+  if (typeof canEdit !== 'function' || (await canEdit(issueKey)) !== true) {
+    throw new ForbiddenError(`You do not have permission to record an override on ${issueKey}.`);
   }
-  const gate = await runGate({ issueKey: scope.issueKey }, { requester, now });
+  const gate = await runGate({ issueKey }, { reader, now });
   const override = buildOverride(
     {
-      target: scope.issueKey,
+      target: issueKey,
       approver: rawInput.approver,
       reason: rawInput.reason,
       expiresHours: rawInput.expiresHours,
@@ -91,7 +114,7 @@ export async function recordOverride(rawInput, { requester, canEdit, now = new D
     },
     gate.policy,
   );
-  await postIssueComment(requester, scope.issueKey, overrideAuditAdf(override, { recordedBy, gate }));
+  await postIssueComment(writer, issueKey, overrideAuditAdf(override, { recordedBy, gate }));
   await saveOverride({ ...override, recordedBy });
   return override;
 }

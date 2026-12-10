@@ -4,22 +4,30 @@
 // remotely and have no per-user consent entry, so asUser() would fail for them.
 //
 // The app can see more than the caller, so each handler checks the caller itself:
-//  - evaluate: a known caller must have Browse Projects on the gated project; evidence text
-//    is redacted unless that is verified (see policy/redact.js).
-//  - override: the caller must be known and have Edit Issues on the issue.
+//  - The caller is identified only from the platform's invocation context, never from the
+//    payload. An unidentified caller is refused.
+//  - evaluate: the caller must have Browse Projects on the gated issue or project. Issue
+//    summaries are returned only for issues the caller can browse (policy/redact.js).
+//  - override: the tool the gated agent could reach is held to a higher bar than the Jira
+//    panel. The caller must have Administer Projects, and policy can turn it off.
 
 import api from '@forge/api';
 import { normalizePolicy } from '../policy/defaults.js';
 import { parseGateInput } from '../policy/inputs.js';
-import { redactForCaller } from '../policy/redact.js';
+import { redactForCaller, evidenceIssueKeys } from '../policy/redact.js';
 import { runGate, recordOverride } from '../lib/gate.js';
 import { loadStoredPolicy } from '../lib/store.js';
 import { accountHasPermission } from '../lib/sources.js';
 
 const KNOWN_CODES = new Set(['INVALID_INPUT', 'INVALID_OVERRIDE', 'FORBIDDEN']);
+const MAX_VISIBILITY_CHECKS = 10;
 
-const callerAccountId = (payload, context) =>
-  context?.principal?.accountId || payload?.context?.accountId || payload?.context?.principal?.accountId || null;
+// Forge passes the invoking principal in the second argument. Payload fields are caller
+// input and are never trusted for identity.
+const callerAccountId = (context) => {
+  const id = context?.principal?.accountId;
+  return typeof id === 'string' && id.trim() !== '' ? id : null;
+};
 
 // An agent that cannot read a verdict must treat the gate as closed, so errors carry BLOCK.
 const fail = (e, withVerdict = true) => ({
@@ -28,27 +36,36 @@ const fail = (e, withVerdict = true) => ({
   ...(withVerdict ? { verdict: 'BLOCK' } : {}),
 });
 
+const forbidden = (message, withVerdict = true) => ({ error: 'FORBIDDEN', message, ...(withVerdict ? { verdict: 'BLOCK' } : {}) });
+
+const can = async (reader, accountId, permission, where) => {
+  try {
+    return (await accountHasPermission(reader, accountId, permission, where)) === true;
+  } catch {
+    return false; // could not check: not allowed
+  }
+};
+
 export async function evaluateReleaseGate(payload = {}, context) {
   try {
-    const { projectKey } = parseGateInput(payload);
-    const requester = api.asApp();
-    const accountId = callerAccountId(payload, context);
+    const { projectKey, issueKey } = parseGateInput(payload);
+    const accountId = callerAccountId(context);
+    if (!accountId) return forbidden('ShipFence needs an identified Atlassian user.');
 
-    let verified = false;
-    if (accountId) {
-      let allowed = null;
-      try {
-        allowed = await accountHasPermission(requester, accountId, 'BROWSE_PROJECTS', { projectKey });
-      } catch {
-        allowed = null; // could not check: continue with redacted evidence
-      }
-      if (allowed === false) {
-        return { error: 'FORBIDDEN', message: `You do not have access to project ${projectKey}.`, verdict: 'BLOCK' };
-      }
-      verified = allowed === true;
+    const reader = api.asApp();
+    const where = issueKey ? { issueKey } : { projectKey };
+    if (!(await can(reader, accountId, 'BROWSE_PROJECTS', where))) {
+      return forbidden(`Your access to ${issueKey || projectKey} could not be confirmed.`);
     }
 
-    const r = redactForCaller(await runGate(payload, { requester }), { projectKey, verified });
+    const result = await runGate(payload, { reader });
+    const keys = evidenceIssueKeys(result).slice(0, MAX_VISIBILITY_CHECKS);
+    const seen = await Promise.all(keys.map((k) => can(reader, accountId, 'BROWSE_PROJECTS', { issueKey: k })));
+    const r = redactForCaller(result, {
+      visibleIds: new Set(keys.filter((_, i) => seen[i])),
+      targetVisible: Boolean(issueKey), // the caller's access to the gated issue was confirmed above
+    });
+
     return {
       verdict: r.verdict,
       verdictLabel: r.verdictLabel,
@@ -60,6 +77,7 @@ export async function evaluateReleaseGate(payload = {}, context) {
       override: r.override,
       rules: r.rules.map(({ rule, status, code, message }) => ({ rule, status, code, message })),
       target: r.target,
+      scope: r.scope,
       evaluatedAt: r.evaluatedAt,
       evidenceRedacted: r.evidenceRedacted,
     };
@@ -81,21 +99,27 @@ export async function getPolicyRules() {
 
 export async function recordGateOverride(payload = {}, context) {
   try {
-    const accountId = callerAccountId(payload, context);
-    if (!accountId) {
-      return { error: 'FORBIDDEN', message: 'Overrides need an identified Atlassian user.' };
+    const accountId = callerAccountId(context);
+    if (!accountId) return forbidden('Overrides need an identified Atlassian user.', false);
+
+    const { policy } = normalizePolicy(await loadStoredPolicy());
+    if (!policy.allowMcpOverrides) {
+      return forbidden('Overrides through MCP are turned off by policy. Use the ShipFence panel on the Jira issue.', false);
     }
-    const requester = api.asApp();
+
+    const reader = api.asApp();
     const o = await recordOverride(payload, {
-      requester,
+      reader,
+      writer: reader,
       recordedBy: accountId,
-      canEdit: (issueKey) => accountHasPermission(requester, accountId, 'EDIT_ISSUES', { issueKey }),
+      canEdit: (issueKey) => accountHasPermission(reader, accountId, 'ADMINISTER_PROJECTS', { issueKey }),
     });
     return {
       recorded: true,
       overrideId: o.id,
       issueKey: o.target,
       approver: o.approver,
+      recordedBy: accountId,
       expiresAt: o.expiresAt,
       covers: o.covers,
       message: `Override recorded on ${o.target} until ${o.expiresAt}. An audit comment was posted. It covers only the current failures.`,

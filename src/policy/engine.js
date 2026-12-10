@@ -19,6 +19,7 @@ export const STATUS = Object.freeze({ PASS: 'PASS', WARN: 'WARN', BLOCK: 'BLOCK'
 export const CODE = Object.freeze({
   OK: 'OK',
   SOURCE_UNAVAILABLE: 'SOURCE_UNAVAILABLE',
+  NO_INCIDENT_TYPE: 'NO_INCIDENT_TYPE',
   OPEN_BLOCKERS: 'OPEN_BLOCKERS',
   ACTIVE_P1: 'ACTIVE_P1',
   ACTIVE_P2: 'ACTIVE_P2',
@@ -122,6 +123,16 @@ export function incidentMatchesService(incident, serviceName) {
 export function evaluateIncidents(incidents, policy, serviceName, sources = {}) {
   const rule = RULES.NO_ACTIVE_INCIDENTS;
   if (sourceFailed(sources, 'incidents')) return failedSourceResult(rule, 'incidents', sources, policy);
+  if (sources.incidents && sources.incidents.notApplicable) {
+    // Stated as its own rule result so nobody mistakes "nothing to check" for "checked and clean".
+    return {
+      rule,
+      status: STATUS.PASS,
+      code: CODE.NO_INCIDENT_TYPE,
+      message: 'Not checked: no incident issue type exists on this site (see incidentIssueTypes in policy).',
+      evidence: [],
+    };
+  }
 
   const active = (incidents || [])
     .filter((i) => !isDone(i) && incidentMatchesService(i, serviceName))
@@ -202,10 +213,14 @@ export function isOverrideValid(override, target, now) {
 /**
  * What an override is allowed to excuse: the blocking results at the moment it was approved.
  * Stored on the override as `covers: [{ rule, code, ids }]`.
+ *
+ * A source that could not be read is never coverable. Nobody can accept a risk they cannot
+ * see, and such an override would also excuse every later outage. Whether an unreadable
+ * source blocks at all is a policy decision (`failClosed`), not a per-release exception.
  */
 export function coverageFor(ruleResults) {
   return (ruleResults || [])
-    .filter((r) => r.status === STATUS.BLOCK)
+    .filter((r) => r.status === STATUS.BLOCK && r.code !== CODE.SOURCE_UNAVAILABLE)
     .map((r) => ({ rule: r.rule, code: r.code, ids: r.evidence.map((e) => e.id).sort() }));
 }
 
@@ -219,6 +234,7 @@ export function overrideCovers(override, ruleResults) {
   const blocking = (ruleResults || []).filter((r) => r.status === STATUS.BLOCK);
   if (blocking.length === 0) return false;
   return blocking.every((r) => {
+    if (r.code === CODE.SOURCE_UNAVAILABLE) return false;
     const c = covers.find((x) => x && x.rule === r.rule && x.code === r.code);
     if (!c) return false;
     const allowed = new Set(Array.isArray(c.ids) ? c.ids : []);
@@ -285,6 +301,8 @@ export function evaluateGate(input) {
     overrideMessage = `Audited override by ${active.approver} until ${new Date(toTime(active.expiresAt)).toISOString()}: ${active.reason}`;
   } else if (!policy.allowOverrides) {
     overrideMessage = 'Overrides disabled by policy.';
+  } else if (blocked && ruleResults.some((r) => r.status === STATUS.BLOCK && r.code === CODE.SOURCE_UNAVAILABLE)) {
+    overrideMessage = 'A source could not be read. Overrides never cover that.';
   } else if (onFile.length > 0 && blocked) {
     overrideMessage = 'An override is on file but does not cover the current failures. A new override is needed.';
   } else if (onFile.length > 0) {
@@ -327,7 +345,13 @@ export function evaluateGate(input) {
     evidenceLinks,
     rules,
     override: overridden
-      ? { id: active.id, approver: active.approver, reason: active.reason, expiresAt: new Date(toTime(active.expiresAt)).toISOString() }
+      ? {
+          id: active.id,
+          approver: active.approver,
+          recordedBy: active.recordedBy ?? null,
+          reason: active.reason,
+          expiresAt: new Date(toTime(active.expiresAt)).toISOString(),
+        }
       : null,
     target,
     serviceName,
@@ -353,7 +377,9 @@ export function buildOverride({ target, approver, reason, expiresHours, now, id,
   }
   const t = toTime(now);
   if (Number.isNaN(t)) errors.push('now must be a valid date');
-  if (!Array.isArray(covers) || covers.length === 0) errors.push('the gate is not blocked, so there is nothing to override');
+  if (!Array.isArray(covers) || covers.length === 0) {
+    errors.push('nothing to override: the gate is not blocked, or it is blocked only because a source could not be read');
+  }
   if (errors.length) {
     const err = new Error(`Invalid override: ${errors.join('; ')}.`);
     err.code = 'INVALID_OVERRIDE';

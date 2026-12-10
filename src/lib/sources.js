@@ -12,9 +12,14 @@ const MAX_PAGES = 10;
 const ISSUE_FIELDS = ['summary', 'priority', 'labels', 'status', 'components'];
 const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
 
+// An error whose message is written here and is safe to show a caller. Anything else that
+// is thrown (network or platform errors) may carry internals, so it is reported generically.
+class SourceError extends Error {}
+const safeMessage = (e) => (e instanceof SourceError ? e.message : 'request failed');
+
 async function readJson(res, what) {
   // Status only: response bodies can echo issue data and are never logged or returned.
-  if (!res.ok) throw new Error(`${what} returned HTTP ${res.status}`);
+  if (!res.ok) throw new SourceError(`${what} returned HTTP ${res.status}`);
   return res.json();
 }
 
@@ -42,11 +47,13 @@ async function searchAll(requester, jql) {
       body: JSON.stringify(body),
     });
     const data = await readJson(res, 'Jira search');
-    issues.push(...(data.issues || []));
+    // A reply without an issue list is not "zero issues": treat it as unreadable.
+    if (!Array.isArray(data.issues)) throw new SourceError('Jira search returned an unexpected reply');
+    issues.push(...data.issues);
     nextPageToken = data.nextPageToken;
     if (!nextPageToken || data.isLast === true) return issues;
   }
-  throw new Error(`Jira search matched more than ${PAGE_SIZE * MAX_PAGES} issues; narrow the scope`);
+  throw new SourceError(`Jira search matched more than ${PAGE_SIZE * MAX_PAGES} issues; narrow the scope`);
 }
 
 function toIssue(raw, baseUrl) {
@@ -67,14 +74,14 @@ export async function fetchBlockers(requester, scope, baseUrl) {
     const issues = await searchAll(requester, blockerJql(scope));
     return { ok: true, items: issues.map((i) => toIssue(i, baseUrl)) };
   } catch (e) {
-    return { ok: false, items: [], error: e.message };
+    return { ok: false, items: [], error: safeMessage(e) };
   }
 }
 
 /**
  * Open incidents. Incident issue types are looked up by name (policy.incidentIssueTypes)
  * and searched by id. A site with no such type has no incidents to check: that is reported
- * as an empty, successful read with a note, not as a failure.
+ * as `notApplicable`, which the engine states in the rule result.
  */
 export async function fetchIncidents(requester, policy, baseUrl) {
   try {
@@ -85,7 +92,7 @@ export async function fetchIncidents(requester, policy, baseUrl) {
     const wanted = policy.incidentIssueTypes.map((n) => n.trim().toLowerCase());
     const issueTypeIds = [...new Set((types || []).filter((t) => wanted.includes(String(t.name).trim().toLowerCase())).map((t) => String(t.id)))];
     if (issueTypeIds.length === 0) {
-      return { ok: true, items: [], note: 'No incident issue type exists on this site, so there were no incidents to check.' };
+      return { ok: true, items: [], notApplicable: true };
     }
     const issues = await searchAll(requester, incidentJql({ incidentProjectKeys: policy.incidentProjectKeys, issueTypeIds }));
     const items = issues.map((raw) => {
@@ -94,7 +101,7 @@ export async function fetchIncidents(requester, policy, baseUrl) {
     });
     return { ok: true, items };
   } catch (e) {
-    return { ok: false, items: [], error: e.message };
+    return { ok: false, items: [], error: safeMessage(e) };
   }
 }
 
@@ -117,7 +124,7 @@ export async function fetchRunbooks(requester, scope) {
       }));
     return { ok: true, items };
   } catch (e) {
-    return { ok: false, items: [], error: e.message };
+    return { ok: false, items: [], error: safeMessage(e) };
   }
 }
 
@@ -164,6 +171,26 @@ export async function accountHasPermission(requester, accountId, permission, { i
       );
   const users = await readJson(res, 'Jira permission check');
   return Array.isArray(users) && users.some((u) => u.accountId === accountId);
+}
+
+/**
+ * Which of these issue keys can the current user see? Asked as the user (panel path), so
+ * project permissions and issue security levels both apply. Returns a Set; empty on error.
+ */
+export async function viewerVisibleKeys(requester, keys) {
+  const wanted = [...new Set(keys)].slice(0, 100);
+  if (wanted.length === 0) return new Set();
+  try {
+    const res = await requester.requestJira(route`/rest/api/3/issue/bulkfetch`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ issueIdsOrKeys: wanted, fields: ['summary'] }),
+    });
+    const data = await readJson(res, 'Jira bulk fetch');
+    return new Set((data.issues || []).map((i) => String(i.key)).filter((k) => wanted.includes(k)));
+  } catch {
+    return new Set();
+  }
 }
 
 /** Does the current user hold a permission on the issue? Asked as the user (panel path). */

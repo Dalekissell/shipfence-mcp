@@ -24,7 +24,8 @@ Runs the ShipFence release gate through the ShipFence MCP server. The verdict is
    - Set `projectKey` to the argument. It may also hold an issue key such as `SHIP-12`.
    - Add `serviceName` or `releaseTag` only if the user gave them.
    - Gate by issue key when an override may be needed. Overrides apply to one issue key only.
-   - If the result has `evidenceRedacted: true`, evidence shows issue keys and links without summaries. Print what you received. Do not guess the rest.
+   - If the result has `evidenceRedacted: true`, some evidence shows keys and links without text. Print what you received. Do not guess the rest.
+   - The result's `scope` shows what was checked. For an issue, its own fix version and service are used, whatever you pass.
 2. If the verdict is BLOCK, or the call fails, or the result has an error code, treat it as BLOCK:
    - Do not open a PR, push, merge or deploy.
    - Print each entry in `failedRules` with its evidence links from `evidenceLinks`.
@@ -34,13 +35,15 @@ Runs the ShipFence release gate through the ShipFence MCP server. The verdict is
    - Ask the user to confirm before you continue.
 4. If the verdict is PASS:
    - Continue.
-   - Print any entries in `warnings`, such as `POLICY_CONFIG` or `COVERAGE`.
+   - Print any entries in `warnings`, such as `POLICY_CONFIG` or `SCOPE`.
    - If `verdictLabel` is `PASS (OVERRIDDEN)`, also print the override `approver` and `expiresAt`.
 
 ## Rules
 
 - Never call `record-gate-override` on your own initiative.
 - Call it only when a named human approver gives a reason in this conversation. Use the approver name and reason the user gave.
+- Through MCP, an override needs the Administer Projects permission, and a site can turn the tool off. If it is refused, tell the user to use the ShipFence panel on the Jira issue.
+- A source that could not be read cannot be overridden. Report it and stop.
 - An override covers only the failures that block the gate when it is recorded. If the gate blocks again later, report it. Do not record another override unless the approver asks again.
 - Never retry to get a different answer.
 - Never edit Jira issues, status, labels, fix versions or links to make the gate pass.

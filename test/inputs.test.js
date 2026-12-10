@@ -26,6 +26,23 @@ describe('parseGateInput', () => {
     assert.throws(() => parseGateInput({ projectKey: 'SHIP', releaseTag: 'v1" OR project = X' }), /releaseTag/);
     assert.throws(() => parseGateInput({ projectKey: 'SHIP', serviceName: 'pay"ments' }), /serviceName/);
   });
+  test('each dangerous character is rejected on its own', () => {
+    for (const ch of ['"', '\\', '`', '\n', "'", '(', ')', ';']) {
+      assert.throws(() => parseGateInput({ projectKey: 'SHIP', releaseTag: `v1${ch}x` }), /releaseTag/, `releaseTag ${JSON.stringify(ch)}`);
+      assert.throws(() => parseGateInput({ projectKey: 'SHIP', serviceName: `pay${ch}x` }), /serviceName/, `serviceName ${JSON.stringify(ch)}`);
+    }
+  });
+  test('length caps: 64 characters accepted, 65 rejected', () => {
+    assert.equal(parseGateInput({ projectKey: 'SHIP', releaseTag: 'v'.repeat(64) }).releaseTag.length, 64);
+    assert.throws(() => parseGateInput({ projectKey: 'SHIP', releaseTag: 'v'.repeat(65) }), /releaseTag/);
+    assert.equal(parseGateInput({ projectKey: 'SHIP', serviceName: 's'.repeat(64) }).serviceName.length, 64);
+    assert.throws(() => parseGateInput({ projectKey: 'SHIP', serviceName: 's'.repeat(65) }), /serviceName/);
+  });
+  test('issue number 0 and malformed issue keys are rejected', () => {
+    assert.throws(() => parseGateInput({ issueKey: 'SHIP-0' }), /valid/);
+    assert.throws(() => parseGateInput({ issueKey: 'SHIP' }), /valid/);
+    assert.throws(() => parseGateInput({ issueKey: 'SHIP-1 OR 1=1' }), /valid/);
+  });
   test('accepts typical release tags and service names', () => {
     const r = parseGateInput({ projectKey: 'SHIP', releaseTag: 'v2.4.0-rc.1', serviceName: 'payments-api' });
     assert.equal(r.releaseTag, 'v2.4.0-rc.1');

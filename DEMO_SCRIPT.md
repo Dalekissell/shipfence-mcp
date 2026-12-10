@@ -33,7 +33,7 @@ Keys such as SHIP-1 are placeholders. The real keys come from the output of `scr
 
   Then run `/mcp` in Claude Code and authenticate.
 - [ ] **Browser.** Logged in to the Jira site, with the SHIP board open.
-- [ ] **Dry run.** Run `/shipfence-check <payments key>` once. Confirm BLOCK and that the output shows the bug summary, not only its key. The summary needs the Claude Code user to have Browse Projects on SHIP.
+- [ ] **Dry run.** Run `/shipfence-check <payments key>` once. Confirm BLOCK and that the output shows the bug summary, not only its key. The summary appears only if the Claude Code user can browse that bug in Jira.
 
 ## Timeline
 
