@@ -53,8 +53,9 @@ async function queryAll(prefix, maxPages = MAX_PAGES) {
 
 /** Recent policy changes, newest first: [{ at, by, action, changes }]. Entries are never deleted. */
 export async function loadPolicyHistory(limit = HISTORY_SHOWN) {
-  // Keys sort newest first, so the first page already holds the latest entries.
-  return sortHistory(await queryAll(POLICY_HISTORY_PREFIX, 1)).slice(0, limit);
+  // Read every page and sort here: the order storage returns keys in is not documented,
+  // so the newest entry must never depend on it.
+  return sortHistory(await queryAll(POLICY_HISTORY_PREFIX)).slice(0, limit);
 }
 
 async function recordPolicyChange(before, after, { by, now, action }) {

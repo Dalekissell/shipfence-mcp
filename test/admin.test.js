@@ -105,6 +105,7 @@ let isAdmin = true;
 let permissionDown = false;
 let failSetOn = null;
 let adminReply = null;
+let storageOrder = 1;
 const calls = [];
 
 mock.module('@forge/kvs', {
@@ -119,13 +120,18 @@ mock.module('@forge/kvs', {
       delete: async (k) => void store.delete(k),
       query: () => {
         let prefix = '';
+        let cursorAt;
         const q = {
           where: (_f, c) => ((prefix = c.beginsWith), q),
           limit: () => q,
-          cursor: () => q,
-          getMany: async () => ({
-            results: [...store.entries()].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => ({ key, value })),
-          }),
+          cursor: (c) => ((cursorAt = c), q),
+          getMany: async () => {
+            // Pages of 100, in whatever order `storageOrder` says: real storage order is not documented.
+            const all = [...store.entries()].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => storageOrder * a.localeCompare(b));
+            const start = Number(cursorAt || 0);
+            const results = all.slice(start, start + 100).map(([key, value]) => ({ key, value }));
+            return { results, nextCursor: start + 100 < all.length ? String(start + 100) : undefined };
+          },
         };
         return q;
       },
@@ -165,6 +171,7 @@ beforeEach(() => {
   permissionDown = false;
   failSetOn = null;
   adminReply = null;
+  storageOrder = 1;
   delete process.env.SHIPFENCE_POLICY;
 });
 
@@ -265,6 +272,20 @@ describe('admin resolver', () => {
     assert.ok(values.includes(25));
     assert.ok(!values.includes(1));
     assert.ok(shown.every((h, i) => i === 0 || shown[i - 1].at >= h.at));
+  });
+
+  test('the latest change is shown whatever order storage returns, even past one page of results', async () => {
+    for (let i = 0; i < 130; i += 1) {
+      const at = new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString();
+      store.set(`policy-history:v1:old-${String(i).padStart(3, '0')}`, { at, by: 'acc-admin', action: 'save', changes: [{ key: 'maxStaleDocDays', from: i, to: i + 1 }] });
+    }
+    await invoke('savePolicy', { policy: form({ failClosed: false }) });
+    for (const order of [1, -1]) {
+      storageOrder = order;
+      const shown = (await invoke('getPolicy')).data.history;
+      assert.equal(shown.length, 20);
+      assert.deepEqual(shown[0].changes, [{ key: 'failClosed', from: true, to: false }], `order ${order}`);
+    }
   });
 
   test('a numeric value sent as a number past the ceiling is rejected', async () => {
