@@ -92,6 +92,11 @@ export async function fetchIncidents(requester, policy, baseUrl) {
     const wanted = policy.incidentIssueTypes.map((n) => n.trim().toLowerCase());
     const issueTypeIds = [...new Set((types || []).filter((t) => wanted.includes(String(t.name).trim().toLowerCase())).map((t) => String(t.id)))];
     if (issueTypeIds.length === 0) {
+      // Incident projects are configured, so incidents are expected here: not finding the
+      // issue type means the app cannot see it. That is a failed read, not "nothing to check".
+      if (policy.incidentProjectKeys.length > 0) {
+        throw new SourceError('no incident issue type is visible to the app, but incident projects are configured');
+      }
       return { ok: true, items: [], notApplicable: true };
     }
     const issues = await searchAll(requester, incidentJql({ incidentProjectKeys: policy.incidentProjectKeys, issueTypeIds }));
@@ -130,14 +135,15 @@ export async function fetchRunbooks(requester, scope) {
 
 /**
  * Release tag and service for an issue: first fix version; first `service:<name>` label,
- * else the first component. Missing values stay null.
+ * else the first component. Missing values stay null. Throws if the issue cannot be read.
  */
 export async function issueContext(requester, issueKey) {
   const res = await requester.requestJira(route`/rest/api/3/issue/${issueKey}?fields=labels,components,fixVersions`, {
     headers: { Accept: 'application/json' },
   });
-  if (!res.ok) return { serviceName: null, releaseTag: null };
-  const f = (await res.json()).fields || {};
+  // Not found or unreadable must stop the gate: carrying on without the issue's own release
+  // and service would silently change what is checked.
+  const f = (await readJson(res, 'Jira issue read')).fields || {};
   const label = (f.labels || []).find((l) => /^service:/i.test(l));
   return {
     serviceName: label ? label.slice('service:'.length) : f.components?.[0]?.name || null,
@@ -200,4 +206,13 @@ export async function viewerHasPermission(requester, permission, issueKey) {
   });
   const data = await readJson(res, 'Jira permission check');
   return data.permissions?.[permission]?.havePermission === true;
+}
+
+/** Is the current user a Jira administrator? Asked as the user. Throws if Jira cannot answer. */
+export async function viewerIsJiraAdmin(requester) {
+  const res = await requester.requestJira(route`/rest/api/3/mypermissions?permissions=ADMINISTER`, {
+    headers: { Accept: 'application/json' },
+  });
+  const data = await readJson(res, 'Jira permission check');
+  return data.permissions?.ADMINISTER?.havePermission === true;
 }

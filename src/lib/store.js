@@ -4,8 +4,10 @@
 import { kvs, WhereConditions } from '@forge/kvs';
 import { normalizePolicy } from '../policy/defaults.js';
 import { pruneOverrides } from '../policy/engine.js';
+import { validatePolicy, diffPolicy, appendHistory } from '../policy/admin.js';
 
 const POLICY_KEY = 'policy:v1';
+const POLICY_HISTORY_KEY = 'policy-history:v1';
 const OVERRIDE_PREFIX = 'override:v1:';
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
@@ -34,11 +36,39 @@ export async function loadStoredPolicy() {
   return { ...envPolicy(), ...stored };
 }
 
-export async function savePolicy(policy) {
-  const { policy: clean, invalid } = normalizePolicy(policy);
-  if (invalid.length) throw new Error(`Invalid policy values: ${invalid.join(', ')}`);
+/** Recent policy changes, newest first: [{ at, by, action, changes }]. */
+export async function loadPolicyHistory() {
+  const history = await kvs.get(POLICY_HISTORY_KEY);
+  return Array.isArray(history) ? history : [];
+}
+
+async function recordPolicyChange(before, after, { by, now, action }) {
+  const changes = diffPolicy(before, after);
+  if (changes.length === 0) return changes;
+  const entry = { at: new Date(now).toISOString(), by: by ?? null, action, changes };
+  await kvs.set(POLICY_HISTORY_KEY, appendHistory(await loadPolicyHistory(), entry));
+  return changes;
+}
+
+/**
+ * Replace the stored policy. Strict: any invalid value rejects the save (PolicyError).
+ * The change is written to the history first, so a policy change is never unrecorded.
+ */
+export async function savePolicy(candidate, { by, now = new Date() } = {}) {
+  const clean = validatePolicy(candidate);
+  const { policy: before } = normalizePolicy(await loadStoredPolicy());
+  const changes = await recordPolicyChange(before, clean, { by, now, action: 'save' });
   await kvs.set(POLICY_KEY, clean);
-  return clean;
+  return { policy: clean, changes };
+}
+
+/** Remove the stored policy: back to the SHIPFENCE_POLICY variable and the built-in defaults. */
+export async function resetPolicy({ by, now = new Date() } = {}) {
+  const { policy: before } = normalizePolicy(await loadStoredPolicy());
+  const { policy: after } = normalizePolicy(envPolicy());
+  const changes = await recordPolicyChange(before, after, { by, now, action: 'reset' });
+  await kvs.delete(POLICY_KEY);
+  return { policy: after, changes };
 }
 
 export async function loadOverrides(target, now) {

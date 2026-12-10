@@ -66,9 +66,11 @@ describe('redactForCaller', () => {
     assert.equal(g.verdictLabel, 'PASS (OVERRIDDEN)');
     const hidden = redactForCaller(g, { visibleIds: new Set(), targetVisible: false });
     assert.ok(!JSON.stringify(hidden).includes('Customer X'));
-    assert.equal(hidden.override.recordedBy, 'acc-1');
+    assert.equal(hidden.override.recordedBy, null);
+    assert.equal(hidden.override.approver, 'Ana');
     const shown = redactForCaller(g, { visibleIds: new Set(), targetVisible: true });
     assert.equal(shown.override.reason, 'Customer X contract deadline');
+    assert.equal(shown.override.recordedBy, 'acc-1');
     assert.match(shown.rules.find((x) => x.rule === 'OVERRIDE_CHECK').message, /Customer X/);
   });
 });

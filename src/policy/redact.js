@@ -40,7 +40,7 @@ export function redactForCaller(result, { visibleIds, targetVisible = false }) {
     ...result,
     rules,
     evidenceLinks: result.evidenceLinks.map((l) => ({ ...l, label: byUrl.get(l.url) ?? l.label })),
-    override: result.override && !targetVisible ? { ...result.override, reason: null } : result.override,
+    override: result.override && !targetVisible ? { ...result.override, reason: null, recordedBy: null } : result.override,
     evidenceRedacted: hidden,
   };
 }

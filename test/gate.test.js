@@ -180,12 +180,30 @@ describe('evaluate-release-gate action', () => {
     assert.doesNotMatch(JSON.parse(blockerSearches()[0].init.body).jql, /v0\.0\.0/);
   });
 
-  test('a caller-supplied service only fills a gap the issue leaves, and is flagged', async () => {
+  test('an issue with no release or service is checked wide; caller values cannot narrow it', async () => {
     site.gated['SHIP-1'] = { labels: [], components: [], fixVersions: [] };
-    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1', serviceName: 'payments' }, DEV);
-    assert.equal(r.scope.serviceName, 'payments');
-    assert.deepEqual(r.warnings.map((w) => w.rule), ['SCOPE']);
-    assert.match(r.warnings[0].message, /supplied by the caller/);
+    site.issues = [SECURITY_BUG];
+    site.incidents = [issue('OPS-3', { priority: { name: 'Highest' }, labels: ['service:search'] })];
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1', serviceName: 'payments', releaseTag: 'v0.0.0' }, DEV);
+    assert.equal(r.verdict, 'BLOCK');
+    assert.deepEqual(r.failedRules.map((f) => f.rule), ['NO_OPEN_BLOCKERS', 'NO_ACTIVE_INCIDENTS']);
+    assert.deepEqual(r.scope, { projectKey: 'SHIP', issueKey: 'SHIP-1', releaseTag: null, serviceName: null });
+    assert.deepEqual(r.warnings.map((w) => w.rule), ['SCOPE', 'SCOPE']);
+    assert.match(r.warnings[0].message, /was ignored/);
+    assert.doesNotMatch(JSON.parse(blockerSearches()[0].init.body).jql, /fixVersion/);
+  });
+
+  test('repeating the issue\'s own values raises no warning', async () => {
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1', serviceName: 'payments', releaseTag: 'v2.4.0' }, DEV);
+    assert.deepEqual(r.warnings, []);
+  });
+
+  test('if the gated issue cannot be read, the gate is blocked and caller values are not used instead', async () => {
+    delete site.gated['SHIP-1'];
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1', serviceName: 'nothing-here', releaseTag: 'v0.0.0' }, DEV);
+    assert.equal(r.error, 'GATE_ERROR');
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(searches().length, 0);
   });
 
   test('a project-level gate uses the caller scope as given', async () => {
@@ -352,6 +370,15 @@ describe('evaluate-release-gate action', () => {
     assert.equal(r.verdict, 'PASS');
     assert.equal(r.rules[1].code, 'NO_INCIDENT_TYPE');
     assert.match(r.rules[1].message, /Not checked/);
+  });
+
+  test('with incident projects configured, a missing incident type is a failed read, not a pass', async () => {
+    site.issueTypes = [{ id: '10001', name: 'Task' }];
+    store.set('policy:v1', { incidentProjectKeys: ['OPS'] });
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(r.rules[1].code, 'SOURCE_UNAVAILABLE');
+    assert.match(r.failedRules[0].message, /no incident issue type is visible/);
   });
 
   test('each unreadable source fails closed', async () => {

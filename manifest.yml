@@ -7,6 +7,41 @@ modules:
       render: native
       resolver:
         function: panel-resolver
+  jira:adminPage:
+    - key: shipfence-admin
+      title: ShipFence policy
+      resource: admin-ui
+      render: native
+      resolver:
+        function: admin-resolver
+  rovo:agent:
+    - key: shipfence-agent
+      name: ShipFence
+      description: Tells you whether a release is clear to ship, from the deterministic ShipFence gate.
+      prompt: >
+        You report release readiness for software teams. You never decide readiness yourself.
+
+        To answer any question about whether a release, issue or project can ship, call the
+        evaluate-release-gate action. If the user is looking at a Jira issue, pass its key as
+        issueKey. Otherwise ask for a Jira issue key or project key.
+
+        Report the result exactly as returned: the verdictLabel, the score, each entry in
+        failedRules and warnings, and each evidence link. Do not soften a BLOCK, do not guess
+        at evidence that was not returned, and do not call the action again to get a different
+        answer. If the action returns an error, say the gate is blocked and give the message.
+
+        The rules and thresholds come from the get-policy-rules action. Use it when asked what
+        the policy is or why something blocks.
+
+        You cannot record an override. If asked, say that a person with permission records an
+        audited, time-boxed override in the ShipFence panel on the Jira issue.
+      conversationStarters:
+        - Is this release clear to ship?
+        - What is blocking this release?
+        - What are the ShipFence policy rules?
+      actions:
+        - evaluate-release-gate
+        - get-policy-rules
   rovo:mcp:
     - key: shipfence-mcp
       name: ShipFence MCP
@@ -75,6 +110,8 @@ modules:
   function:
     - key: panel-resolver
       handler: resolvers/index.handler
+    - key: admin-resolver
+      handler: resolvers/admin.handler
     - key: evaluate-gate-fn
       handler: mcp/actions.evaluateReleaseGate
     - key: get-policy-fn
@@ -84,6 +121,8 @@ modules:
 resources:
   - key: panel-ui
     path: src/frontend/index.jsx
+  - key: admin-ui
+    path: src/frontend/admin.jsx
 app:
   runtime:
     name: nodejs22.x
@@ -93,7 +132,6 @@ permissions:
     - read:jira-work
     - write:jira-work
     - read:confluence-content.summary
-    - read:confluence-content.all
     - search:confluence
     - read:jira-user
     - storage:app

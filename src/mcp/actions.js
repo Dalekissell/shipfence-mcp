@@ -16,7 +16,7 @@ import { normalizePolicy } from '../policy/defaults.js';
 import { parseGateInput } from '../policy/inputs.js';
 import { redactForCaller, evidenceIssueKeys } from '../policy/redact.js';
 import { runGate, recordOverride } from '../lib/gate.js';
-import { loadStoredPolicy } from '../lib/store.js';
+import { loadStoredPolicy, loadPolicyHistory } from '../lib/store.js';
 import { accountHasPermission } from '../lib/sources.js';
 
 const KNOWN_CODES = new Set(['INVALID_INPUT', 'INVALID_OVERRIDE', 'FORBIDDEN']);
@@ -90,7 +90,14 @@ export async function evaluateReleaseGate(payload = {}, context) {
 export async function getPolicyRules() {
   try {
     const { policy, invalid } = normalizePolicy(await loadStoredPolicy());
-    return { policy, invalidStoredKeys: invalid, engine: 'deterministic', version: 1 };
+    const lastChange = (await loadPolicyHistory())[0];
+    return {
+      policy,
+      invalidStoredKeys: invalid,
+      policyLastChangedAt: lastChange ? lastChange.at : null,
+      engine: 'deterministic',
+      version: 1,
+    };
   } catch (e) {
     console.error('get-policy-rules failed', e.name);
     return { error: 'GATE_ERROR', message: 'Could not read policy.' };

@@ -20,32 +20,30 @@ export class ForbiddenError extends Error {
 }
 
 /**
- * Work out what is being gated. For an issue, the issue's own fix version and service win:
- * a caller cannot narrow the check to a different release or service and hide a blocker or
- * an incident. Caller-supplied values only fill a gap the issue leaves, and that is flagged.
+ * Work out what is being gated. For an issue, the release and service come from the issue
+ * and nowhere else: its first fix version, and its first `service:<name>` label or else its
+ * first component. A caller cannot pass a release or service for an issue, because any such
+ * value could only narrow the check and hide a blocker or an incident. Caller-supplied
+ * release and service apply to project-level gates only.
  */
 async function resolveScope(rawInput, reader) {
-  let scope = parseGateInput(rawInput);
-  const notes = [];
-  if (!scope.issueKey) return { scope, notes };
+  const asked = parseGateInput(rawInput);
+  if (!asked.issueKey) return { scope: asked, notes: [] };
 
-  const ctx = await issueContext(reader, scope.issueKey);
-  const supplied = { releaseTag: scope.releaseTag, serviceName: scope.serviceName };
-  scope = { ...scope, releaseTag: null, serviceName: null };
+  const notes = [];
+  const ctx = await issueContext(reader, asked.issueKey); // throws if the issue cannot be read
+  let scope = { ...asked, releaseTag: null, serviceName: null };
   for (const field of ['releaseTag', 'serviceName']) {
     if (ctx[field]) {
       try {
         scope = parseGateInput({ ...scope, [field]: ctx[field] });
-        continue;
       } catch {
         // The issue's value has characters the gate will not put in a query: check wider instead.
-        notes.push({ rule: 'SCOPE', message: `The issue's ${field} could not be used; the check was not narrowed by it.` });
-        continue;
+        notes.push({ rule: 'SCOPE', message: `The issue's ${field} could not be used, so the check was not narrowed by it.` });
       }
     }
-    if (supplied[field]) {
-      scope = parseGateInput({ ...scope, [field]: supplied[field] });
-      notes.push({ rule: 'SCOPE', message: `${field} "${supplied[field]}" was supplied by the caller, not read from ${scope.issueKey}.` });
+    if (asked[field] && asked[field] !== scope[field]) {
+      notes.push({ rule: 'SCOPE', message: `${field} "${asked[field]}" was ignored: for an issue, the gate uses the issue's own value.` });
     }
   }
   return { scope, notes };

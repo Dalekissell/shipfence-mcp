@@ -147,6 +147,19 @@ function OverrideForm({ onDone }) {
   );
 }
 
+// What was checked, so nobody has to guess which release or service the verdict is about.
+function ScopeLine({ scope }) {
+  if (!scope) return null;
+  const parts = [scope.issueKey || scope.projectKey];
+  parts.push(scope.releaseTag ? `release ${scope.releaseTag}` : 'all open issues in the project');
+  parts.push(scope.serviceName ? `service ${scope.serviceName}` : 'any service');
+  return <Text size="small">Checked: {parts.join(' · ')}</Text>;
+}
+
+// An unreadable source can never be overridden, so the form is not offered for it.
+const canOverride = (gate) =>
+  gate.policy.allowOverrides && gate.rules.every((r) => r.status !== 'BLOCK' || r.code !== 'SOURCE_UNAVAILABLE');
+
 function App() {
   const [gate, setGate] = useState(null);
   const [error, setError] = useState(null);
@@ -175,6 +188,7 @@ function App() {
         </SectionMessage>
       )}
       {gate && <Banner gate={gate} />}
+      {gate && <ScopeLine scope={gate.scope} />}
       {gate && <EvidenceTable gate={gate} />}
       <Inline space="space.100" alignBlock="center">
         <LoadingButton appearance="primary" onClick={run} isLoading={running}>
@@ -182,7 +196,7 @@ function App() {
         </LoadingButton>
         {gate && <Text size="small">Evaluated {gate.evaluatedAt} · deterministic policy, no AI in the verdict</Text>}
       </Inline>
-      {gate && gate.verdict === 'BLOCK' && <OverrideForm onDone={run} />}
+      {gate && gate.verdict === 'BLOCK' && canOverride(gate) && <OverrideForm onDone={run} />}
     </Stack>
   );
 }

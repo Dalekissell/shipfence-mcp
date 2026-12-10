@@ -129,7 +129,7 @@ export function evaluateIncidents(incidents, policy, serviceName, sources = {}) 
       rule,
       status: STATUS.PASS,
       code: CODE.NO_INCIDENT_TYPE,
-      message: 'Not checked: no incident issue type exists on this site (see incidentIssueTypes in policy).',
+      message: 'Not checked: no incident issue type exists on this site. Set incidentProjectKeys in policy to make this a failure.',
       evidence: [],
     };
   }
