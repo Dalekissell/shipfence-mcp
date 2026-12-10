@@ -104,18 +104,28 @@ Requires Node 22.12 or later (see `engines` in `package.json`) and `@forge/cli` 
    forge lint
    ```
 
-7. Deploy:
+7. Deploy to the development environment:
 
    ```bash
    forge deploy
    ```
 
-8. Install on your site, for Jira and then for Confluence. Confluence search needs the second install.
+8. Install on your site, for Jira and then for Confluence. The runbook rule reads Confluence, so without the second install every release is BLOCKED.
 
    ```bash
    forge install --site <site>.atlassian.net --product jira
    forge install --site <site>.atlassian.net --product confluence
    ```
+
+### Production deploy and the installation link
+
+An installation link for other sites needs a production deploy.
+
+```bash
+forge deploy -e production
+```
+
+Then in the [developer console](https://developer.atlassian.com/console/myapps/) open the app, go to Distribution, turn sharing on, and copy the installation link. See [Start sharing your app](https://developer.atlassian.com/platform/forge/distribute-your-apps/#start-sharing-your-app).
 
 ## Enable the MCP tools for external clients
 
@@ -138,7 +148,19 @@ claude mcp add --transport http shipfence https://mcp.atlassian.com/forge/<appId
 
 Then run `/mcp` inside Claude Code and authenticate.
 
-The skill that calls the gate is in `SKILL.md`.
+To make `/shipfence-check` available, install the skill from `SKILL.md` in this repo. Run these commands from the root of this repo.
+
+To install it for yourself:
+
+```bash
+mkdir -p ~/.claude/skills/shipfence-check
+```
+
+```bash
+cp SKILL.md ~/.claude/skills/shipfence-check/SKILL.md
+```
+
+To share it with one project only, copy `SKILL.md` to `.claude/skills/shipfence-check/SKILL.md` inside that project.
 
 ## Ask in Rovo chat
 
@@ -204,7 +226,7 @@ The `get-policy-rules` tool also returns `policyLastChangedAt`: the time of the 
 
 ## Security notes
 
-- **One verdict for everyone.** The gate always reads Jira and Confluence as the app (`api.asApp()`), from the panel and from MCP. The verdict does not depend on what one person can see, so a hidden issue cannot turn a BLOCK into a PASS. A remote MCP client also has no per-user consent for the app, so `asUser()` would fail there.
+- **One verdict for everyone.** The gate always reads Jira and Confluence as the app (`api.asApp()`), from the panel and from MCP. The verdict does not depend on what one person can see, so a hidden issue cannot turn a BLOCK into a PASS. It also does not depend on a per-user grant for remote MCP clients.
 - **The app can see more than the caller, so text is checked per caller.** Every caller gets the verdict, score, rule statuses, issue keys, severities and links. Links are permission-checked by Jira and Confluence when opened. An issue summary is returned only when that caller can browse that issue. The panel asks Jira as the viewer. The MCP action asks Jira about the caller's account, for up to 10 evidence issues. Issue security levels are respected by both. Confluence page titles are never returned. `evidenceRedacted: true` means something was withheld.
 - **MCP callers must be identified.** The caller's account ID is taken only from the Forge invocation context, never from the request payload. A caller with no account ID, a caller without Browse Projects on the gated issue or project, and a caller whose permission lookup fails are all refused with `verdict: BLOCK`.
 - **Fail closed.** An unreadable or oversized source is a BLOCK by default. Any error in an MCP call returns `verdict: BLOCK`. Error messages name the source and the HTTP status only.
@@ -232,16 +254,36 @@ The `get-policy-rules` tool also returns `policyLastChangedAt`: the time of the 
 
 Installation link: <paste link here>
 
-Five-minute path:
+**What you need.** A Jira Cloud site where you are an administrator, with Confluence on the same site. Jira Service Management, Rovo and Claude Code are optional.
 
-1. Install the app from the installation link above. Or follow the install steps in Setup.
-2. Seed the demo data. See `DEMO_SCRIPT.md` for the script and the stale-runbook setup. If the site has no Jira Service Management incident issue type, turn off Check incidents on the ShipFence policy page, or the clean release shows WARN instead of PASS.
-3. Open the payments release issue in the SHIP project. The ShipFence panel shows BLOCKED.
-4. In Claude Code, run `/shipfence-check` on that issue. The check returns BLOCKED. Fix the security bug and run it again. It returns PASS.
+**Install.**
 
-No MCP client? In Rovo chat, open the ShipFence agent while viewing the payments release issue, and ask "Is this release clear to ship?". The agent reports the same verdict as step 4.
+1. Open the installation link above. Choose your site and install the app for Jira.
+2. Open the installation link again. Choose the same site and install the app for Confluence.
 
-Without the stale-runbook setup in `DEMO_SCRIPT.md`, the checkout release shows PASS, not WARN.
+Without the Confluence install, every release shows BLOCKED, because the runbook rule cannot read Confluence.
+
+**Test it in five minutes, no script needed.**
+
+1. Open an issue in a Jira software project. Pick one with no fix version, no component and no `service:` label, so the gate checks every open issue in the project and accepts any runbook page. Open the **ShipFence release gate** panel from the issue's Apps menu. Jira's wording can differ. The panel evaluates when it opens. On a clean site it shows BLOCKED. The runbook rule says "No rollback runbook found in Confluence." One line under the banner says what was checked.
+2. In Confluence, create and publish a page with "runbook" in its title, for example "Rollback runbook". Confluence search can take about a minute to index a new page. Back on the Jira issue, click **Re-run gate**. The runbook rule passes.
+3. If the site has no Jira Service Management incident issue type, the incident rule shows WARN ("Incidents were not checked"). To clear it, open Jira settings (the cog), then Apps, then **ShipFence policy**. Turn off **Check incidents** and click **Save policy**. The change appears under **Change history**, with who made it and when. Click **Re-run gate**. The banner shows CLEAR TO SHIP with a score of 100/100. On a site that has the incident issue type, skip this step. If the project has open issues with priority Highest or Blocker, the gate blocks on them. That is the gate working.
+4. Block it. Open another issue in the same project that is not Done, and add the label `security-critical`. Go back to the first issue and click **Re-run gate**. The banner shows BLOCKED, score 60/100, 1 failing rule, with a link to the labelled issue.
+5. Override it. The **Log audited override** form appears only while the gate is BLOCKED. Enter an approver name, a reason of 10 or more characters, and the hours the override lasts (up to 72 by default). Click **Record override**. You need the Edit Issues permission on the issue. The banner becomes CLEAR TO SHIP (OVERRIDDEN). The raw verdict stays BLOCK. An audit comment is posted on the issue. It lists exactly what the override covers.
+6. Show that the override is scoped. Add the label `security-critical` to a third open issue, then click **Re-run gate** on the first issue. It shows BLOCKED again, because an override never covers a new failure.
+7. Clear it. Move the labelled issues to Done, or remove the label. Click **Re-run gate**.
+
+**Optional: Rovo chat.** Open Rovo chat and choose the ShipFence agent. Ask "Is this release clear to ship?" and give the issue key. It reports the same verdict. It cannot record an override.
+
+**Optional: Claude Code through MCP.**
+
+1. Turn on the three tools for external clients. See "Enable the MCP tools for external clients" above.
+2. Connect Claude Code and install the skill. See "Connect Claude Code" above.
+3. Run `/shipfence-check <ISSUE-KEY>` with the key of the issue you tested. While an uncovered `security-critical` issue is open in the project, it reports BLOCK and stops before any pull request. After step 7 it reports PASS.
+
+Through MCP, recording an override needs the Administer Projects permission.
+
+**Full demo data.** For the three seeded releases (BLOCK, WARN, PASS), see `DEMO_SCRIPT.md` and `scripts/seed_demo.sh`, which needs an Atlassian API token, `curl` and `jq`.
 
 ## Demo data
 

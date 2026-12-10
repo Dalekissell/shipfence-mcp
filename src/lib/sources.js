@@ -1,8 +1,8 @@
 // Atlassian product lookups. Each fetch* returns { ok, items, error } and never throws, so
 // a failing source becomes an explicit "could not verify" rule result (fail closed).
 //
-// `requester` is api.asApp() for MCP actions (remote MCP clients have no user consent
-// entry) or api.asUser() for the Jira panel (respects the viewer's permissions).
+// `requester` is api.asApp() for everything the verdict is built from, and api.asUser()
+// only for the checks made on behalf of the person looking at a Jira page.
 
 import { route } from '@forge/api';
 import { blockerJql, incidentJql, runbookCql } from '../policy/inputs.js';

@@ -1,7 +1,8 @@
 // Rovo MCP action handlers (exposed by the `rovo:mcp` module `shipfence-mcp`).
 //
-// All product calls use api.asApp(): external MCP clients such as Claude Code call these
-// remotely and have no per-user consent entry, so asUser() would fail for them.
+// All product calls use api.asApp(). The verdict must be complete and identical for every
+// caller, and must not depend on a per-user grant when an external MCP client such as
+// Claude Code calls these tools remotely.
 //
 // The app can see more than the caller, so each handler checks the caller itself:
 //  - The caller is identified only from the platform's invocation context, never from the
