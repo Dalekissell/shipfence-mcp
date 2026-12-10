@@ -1,0 +1,140 @@
+modules:
+  jira:issuePanel:
+    - key: shipfence-panel
+      title: ShipFence release gate
+      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+      resource: panel-ui
+      render: native
+      resolver:
+        function: panel-resolver
+  jira:adminPage:
+    - key: shipfence-admin
+      title: ShipFence policy
+      resource: admin-ui
+      render: native
+      resolver:
+        function: admin-resolver
+  rovo:agent:
+    - key: shipfence-agent
+      name: ShipFence
+      description: Tells you whether a release is clear to ship, from the deterministic ShipFence gate.
+      prompt: >
+        You report release readiness for software teams. You never decide readiness yourself.
+
+        To answer any question about whether a release, issue or project can ship, call the
+        evaluate-release-gate action. If the user is looking at a Jira issue, pass its key as
+        issueKey. Otherwise ask for a Jira issue key or project key.
+
+        Report the result exactly as returned: the verdictLabel, the score, each entry in
+        failedRules and warnings, and each evidence link. Do not soften a BLOCK, do not guess
+        at evidence that was not returned, and do not call the action again to get a different
+        answer. If the action returns an error, say the gate is blocked and give the message.
+
+        The rules and thresholds come from the get-policy-rules action. Use it when asked what
+        the policy is or why something blocks.
+
+        You cannot record an override. If asked, say that a person with permission records an
+        audited, time-boxed override in the ShipFence panel on the Jira issue.
+      conversationStarters:
+        - Is this release clear to ship?
+        - What is blocking this release?
+        - What are the ShipFence policy rules?
+      actions:
+        - evaluate-release-gate
+        - get-policy-rules
+  rovo:mcp:
+    - key: shipfence-mcp
+      name: ShipFence MCP
+      tools:
+        - evaluate-release-gate
+        - get-policy-rules
+        - record-gate-override
+  action:
+    - key: evaluate-release-gate
+      name: Evaluate release gate
+      function: evaluate-gate-fn
+      actionVerb: GET
+      description: Deterministic release-readiness gate. Checks open Jira blockers, active JSM P1/P2 incidents and the Confluence rollback runbook. Returns PASS, WARN or BLOCK with score, failed rules and evidence links.
+      inputs:
+        projectKey:
+          title: Project or issue key
+          type: string
+          required: false
+          description: Jira project key (SHIP) or issue key (SHIP-12) to gate.
+        issueKey:
+          title: Issue key
+          type: string
+          required: false
+          description: Jira release or feature issue key to gate, e.g. SHIP-12.
+        releaseTag:
+          title: Release tag
+          type: string
+          required: false
+          description: Jira fix version name, e.g. v2.4.0. Limits blockers to that release.
+        serviceName:
+          title: Service name
+          type: string
+          required: false
+          description: Service tag used to match JSM incidents and the Confluence runbook, e.g. payments.
+    - key: get-policy-rules
+      name: Get policy rules
+      function: get-policy-fn
+      actionVerb: GET
+      description: Returns this site's deterministic ShipFence policy thresholds (max open blockers, P1 blocking, runbook requirement, max stale doc days, override limits).
+    - key: record-gate-override
+      name: Record gate override
+      function: record-override-fn
+      actionVerb: CREATE
+      description: Records an audited, time-boxed exception to a failing ShipFence gate and posts an audit comment on the Jira issue.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: Jira issue the override applies to, e.g. SHIP-12.
+        approver:
+          title: Approver
+          type: string
+          required: true
+          description: Name of the person who approved the exception.
+        reason:
+          title: Reason
+          type: string
+          required: true
+          description: Why the release may ship despite the failing gate (10 characters or more).
+        expiresHours:
+          title: Expires in hours
+          type: integer
+          required: true
+          description: Hours until the override expires (1 to the policy maximum, default 72).
+  function:
+    - key: panel-resolver
+      handler: resolvers/index.handler
+    - key: admin-resolver
+      handler: resolvers/admin.handler
+    - key: evaluate-gate-fn
+      handler: mcp/actions.evaluateReleaseGate
+    - key: get-policy-fn
+      handler: mcp/actions.getPolicyRules
+    - key: record-override-fn
+      handler: mcp/actions.recordGateOverride
+resources:
+  - key: panel-ui
+    path: src/frontend/index.jsx
+  - key: admin-ui
+    path: src/frontend/admin.jsx
+# Atlassian's docs say an `app.rovo` block (tag, description, keywords) becomes required
+# with rovo:mcp from 2027-01-05. No published @forge/cli accepts it yet (checked 16.1.0 on
+# 2026-12-10: "app should NOT have additional property 'rovo'"). Add it when the CLI does.
+app:
+  runtime:
+    name: nodejs22.x
+  id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:confluence-content.summary
+    - search:confluence
+    - read:jira-user
+    - storage:app
