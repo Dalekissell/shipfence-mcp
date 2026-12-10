@@ -3,7 +3,8 @@ import { test, describe, mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
-import { parsePolicyForm, validatePolicy, diffPolicy, appendHistory, HISTORY_LIMIT } from '../src/policy/admin.js';
+import { readFileSync } from 'node:fs';
+import { parsePolicyForm, validatePolicy, diffPolicy, historyKey, sortHistory } from '../src/policy/admin.js';
 import { DEFAULT_POLICY, normalizePolicy } from '../src/policy/defaults.js';
 
 const DEFAULTS = normalizePolicy({}).policy;
@@ -20,9 +21,25 @@ describe('policy form parsing and validation', () => {
     assert.deepEqual(p, { maxOpenBlockers: 2, maxStaleDocDays: 14, blockerLabels: ['security-critical', 'pci'], incidentProjectKeys: ['OPS', 'SRE'], blockOnActiveP1: false });
   });
   test('unknown keys are dropped; text that is not a whole number is left for validation to reject', () => {
-    const p = parsePolicyForm({ maxStaleDocDays: 'thirty', maxOverrideHours: '1.5', maxOpenBlockers: '-1', evil: 1, __proto__: { x: 1 } });
+    // JSON.parse gives "__proto__" and "constructor" as real own keys, as a request payload would.
+    const payload = JSON.parse('{"maxStaleDocDays":"thirty","maxOverrideHours":"1.5","maxOpenBlockers":"-1","evil":1,"__proto__":{"failClosed":false},"constructor":{"x":1}}');
+    assert.ok(Object.hasOwn(payload, '__proto__'));
+    const p = parsePolicyForm(payload);
     assert.deepEqual(Object.keys(p).sort(), ['maxOpenBlockers', 'maxOverrideHours', 'maxStaleDocDays']);
+    assert.equal(Object.getPrototypeOf(p), Object.prototype);
+    assert.equal(p.failClosed, undefined);
     assert.throws(() => validatePolicy({ ...DEFAULTS, ...p }), (e) => e.code === 'INVALID_POLICY' && e.invalid.sort().join() === 'maxOpenBlockers,maxOverrideHours,maxStaleDocDays');
+  });
+  test('lists must be text: numbers or objects in a list are rejected, not turned into text', () => {
+    const p = parsePolicyForm({ blockerLabels: [1, 2], incidentIssueTypes: [{ a: 1 }], blockerPriorities: 7, incidentProjectKeys: [5] });
+    assert.throws(() => validatePolicy({ ...DEFAULTS, ...p }), (e) => e.invalid.sort().join() === 'blockerLabels,blockerPriorities,incidentIssueTypes,incidentProjectKeys');
+  });
+  test('huge or out-of-range numbers are rejected, as text or as numbers', () => {
+    for (const bad of ['9999999', 1e21, 101, '101']) {
+      assert.throws(() => validatePolicy({ ...DEFAULTS, ...parsePolicyForm({ maxOpenBlockers: bad }) }), /maxOpenBlockers/, String(bad));
+    }
+    assert.throws(() => validatePolicy({ ...DEFAULTS, ...parsePolicyForm({ maxOverrideHours: '721' }) }), /maxOverrideHours/);
+    assert.equal(validatePolicy({ ...DEFAULTS, ...parsePolicyForm({ maxOverrideHours: '720' }) }).maxOverrideHours, 720);
   });
   test('non-object input parses to an empty candidate', () => {
     for (const bad of [null, undefined, 'x', 3, []]) assert.deepEqual(parsePolicyForm(bad), {});
@@ -47,12 +64,36 @@ describe('policy diff and history', () => {
     ]);
     assert.deepEqual(diffPolicy(DEFAULTS, { ...DEFAULTS }), []);
   });
-  test('history is newest first and capped', () => {
-    let h = [];
-    for (let i = 0; i < HISTORY_LIMIT + 5; i += 1) h = appendHistory(h, { at: String(i) });
-    assert.equal(h.length, HISTORY_LIMIT);
-    assert.equal(h[0].at, String(HISTORY_LIMIT + 4));
-    assert.deepEqual(appendHistory('corrupt', { at: 'x' }), [{ at: 'x' }]);
+  test('history keys sort newest first and never collide for two saves in the same millisecond', () => {
+    const older = historyKey('h:', '2026-12-10T12:00:00.000Z', 'a');
+    const newer = historyKey('h:', '2026-12-10T12:00:00.001Z', 'b');
+    const same = historyKey('h:', '2026-12-10T12:00:00.001Z', 'c');
+    assert.ok(newer < older);
+    assert.notEqual(newer, same);
+    assert.match(newer, /^h:[0-9]{13}:b$/);
+  });
+  test('sortHistory puts the newest first whatever order storage returns', () => {
+    const out = sortHistory([{ at: '2026-01-01T00:00:00.000Z' }, { at: '2026-03-01T00:00:00.000Z' }, { at: '2026-02-01T00:00:00.000Z' }]);
+    assert.deepEqual(out.map((e) => e.at.slice(5, 7)), ['03', '02', '01']);
+    assert.deepEqual(sortHistory(undefined), []);
+  });
+});
+
+describe('manifest', () => {
+  const cliRequire = createRequire(createRequire(import.meta.url).resolve('@forge/cli/package.json'));
+  const manifest = cliRequire('yaml').parse(readFileSync(new URL('../manifest.yml', import.meta.url), 'utf8'));
+  test('the Rovo agent can read the verdict and the policy, and cannot reach the override tool', () => {
+    assert.deepEqual(manifest.modules['rovo:agent'].map((a) => a.actions), [['evaluate-release-gate', 'get-policy-rules']]);
+  });
+  test('the MCP server exposes exactly the three tools', () => {
+    assert.deepEqual(manifest.modules['rovo:mcp'][0].tools, ['evaluate-release-gate', 'get-policy-rules', 'record-gate-override']);
+  });
+  test('the admin page has its own resolver function, not shared with the issue panel', () => {
+    assert.equal(manifest.modules['jira:adminPage'][0].resolver.function, 'admin-resolver');
+    assert.equal(manifest.modules['jira:issuePanel'][0].resolver.function, 'panel-resolver');
+  });
+  test('scopes are exactly the ones the code uses', () => {
+    assert.deepEqual([...manifest.permissions.scopes].sort(), ['read:confluence-content.summary', 'read:jira-user', 'read:jira-work', 'search:confluence', 'storage:app', 'write:jira-work']);
   });
 });
 
@@ -63,6 +104,7 @@ const store = new Map();
 let isAdmin = true;
 let permissionDown = false;
 let failSetOn = null;
+let adminReply = null;
 const calls = [];
 
 mock.module('@forge/kvs', {
@@ -71,10 +113,22 @@ mock.module('@forge/kvs', {
     kvs: {
       get: async (k) => store.get(k),
       set: async (k, v) => {
-        if (failSetOn === k) throw new Error('storage down');
+        if (failSetOn && k.startsWith(failSetOn)) throw new Error('storage down');
         store.set(k, JSON.parse(JSON.stringify(v)));
       },
       delete: async (k) => void store.delete(k),
+      query: () => {
+        let prefix = '';
+        const q = {
+          where: (_f, c) => ((prefix = c.beginsWith), q),
+          limit: () => q,
+          cursor: () => q,
+          getMany: async () => ({
+            results: [...store.entries()].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => ({ key, value })),
+          }),
+        };
+        return q;
+      },
     },
   },
 });
@@ -85,7 +139,7 @@ mock.module('@forge/api', {
       requestJira: async (r) => {
         calls.push(r.value_);
         if (permissionDown) return { ok: false, status: 500, json: async () => ({}) };
-        return { ok: true, status: 200, json: async () => ({ permissions: { ADMINISTER: { havePermission: isAdmin } } }) };
+        return { ok: true, status: 200, json: async () => adminReply ?? { permissions: { ADMINISTER: { havePermission: isAdmin } } } };
       },
     }),
     asApp: () => {
@@ -110,6 +164,7 @@ beforeEach(() => {
   isAdmin = true;
   permissionDown = false;
   failSetOn = null;
+  adminReply = null;
   delete process.env.SHIPFENCE_POLICY;
 });
 
@@ -128,6 +183,15 @@ describe('admin resolver', () => {
       const res = await invoke(fn, payload, 'acc-dev');
       assert.equal(res.ok, false, fn);
       assert.match(res.error, /Only Jira administrators/);
+    }
+    assert.equal(store.size, 0);
+  });
+
+  test('a malformed or truthy-but-not-true admin reply is not treated as admin', async () => {
+    for (const reply of [{}, { permissions: {} }, { permissions: { ADMINISTER: { havePermission: 'true' } } }, { permissions: { ADMINISTER: {} } }, []]) {
+      adminReply = reply;
+      const res = await invoke('savePolicy', { policy: form({ failClosed: false }) });
+      assert.equal(res.ok, false, JSON.stringify(reply));
     }
     assert.equal(store.size, 0);
   });
@@ -171,14 +235,43 @@ describe('admin resolver', () => {
 
   test('saving the same policy records nothing', async () => {
     await invoke('savePolicy', { policy: form() });
-    assert.equal(store.has('policy-history:v1'), false);
+    assert.equal([...store.keys()].filter((k) => k.startsWith('policy-history:v1:')).length, 0);
   });
 
   test('the change is recorded before the policy is written: a loosened gate is never unrecorded', async () => {
-    failSetOn = 'policy-history:v1';
+    failSetOn = 'policy-history:v1:';
     const res = await invoke('savePolicy', { policy: form({ failClosed: false }) });
     assert.equal(res.ok, false);
     assert.equal(store.has('policy:v1'), false);
+  });
+
+  test('two admins saving at the same moment both leave a history entry', async () => {
+    const [a, b] = await Promise.all([
+      invoke('savePolicy', { policy: form({ maxStaleDocDays: '7' }) }, 'acc-admin'),
+      invoke('savePolicy', { policy: form({ failClosed: false }) }, 'acc-admin-2'),
+    ]);
+    assert.equal(a.ok && b.ok, true);
+    const history = (await invoke('getPolicy')).data.history;
+    assert.deepEqual(history.map((h) => h.by).sort(), ['acc-admin', 'acc-admin-2']);
+  });
+
+  test('older changes are never pushed out of storage by newer ones', async () => {
+    for (let i = 1; i <= 25; i += 1) await invoke('savePolicy', { policy: form({ maxStaleDocDays: String(i) }) });
+    assert.equal([...store.keys()].filter((k) => k.startsWith('policy-history:v1:')).length, 25);
+    const shown = (await invoke('getPolicy')).data.history;
+    assert.equal(shown.length, 20);
+    // Saves in the same millisecond tie on time, so only the clear cases are asserted.
+    const values = shown.map((h) => h.changes[0].to);
+    assert.ok(values.includes(25));
+    assert.ok(!values.includes(1));
+    assert.ok(shown.every((h, i) => i === 0 || shown[i - 1].at >= h.at));
+  });
+
+  test('a numeric value sent as a number past the ceiling is rejected', async () => {
+    const res = await invoke('savePolicy', { policy: { ...form(), maxOpenBlockers: 999999, maxOverrideHours: 1e21 } });
+    assert.equal(res.ok, false);
+    assert.deepEqual(res.invalid.sort(), ['maxOpenBlockers', 'maxOverrideHours']);
+    assert.equal(store.size, 0);
   });
 
   test('the recorder comes from the platform context, not the payload', async () => {

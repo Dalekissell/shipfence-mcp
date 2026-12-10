@@ -87,6 +87,8 @@ export async function evaluateReleaseGate(payload = {}, context) {
   }
 }
 
+// The policy is not secret: it says how the gate decides, and every caller is entitled to
+// know why a release blocks. Only the change history (who changed it) is admin-only.
 export async function getPolicyRules() {
   try {
     const { policy, invalid } = normalizePolicy(await loadStoredPolicy());

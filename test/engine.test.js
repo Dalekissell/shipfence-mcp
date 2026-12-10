@@ -69,6 +69,19 @@ describe('policy defaults', () => {
     normalizePolicy({}).policy.blockerLabels.push('x');
     assert.deepEqual(normalizePolicy({}).policy.blockerLabels, ['security-critical']);
   });
+  test('numbers have ceilings: a threshold big enough to switch a rule off is rejected', () => {
+    const { policy, invalid } = normalizePolicy({ maxOpenBlockers: 999999, maxStaleDocDays: 1e21, maxOverrideHours: 721 });
+    assert.equal(policy.maxOpenBlockers, 0);
+    assert.equal(policy.maxStaleDocDays, 30);
+    assert.equal(policy.maxOverrideHours, 72);
+    assert.deepEqual(invalid.sort(), ['maxOpenBlockers', 'maxOverrideHours', 'maxStaleDocDays']);
+    const ok = normalizePolicy({ maxOpenBlockers: 100, maxStaleDocDays: 3650, maxOverrideHours: 720 });
+    assert.deepEqual(ok.invalid, []);
+  });
+  test('lists have ceilings on length and item size', () => {
+    const long = normalizePolicy({ blockerLabels: Array.from({ length: 51 }, (_, i) => `l${i}`), blockerPriorities: ['x'.repeat(101)] });
+    assert.deepEqual(long.invalid.sort(), ['blockerLabels', 'blockerPriorities']);
+  });
   test('defaults are frozen', () => {
     assert.throws(() => { DEFAULT_POLICY.maxOpenBlockers = 5; });
   });
@@ -165,11 +178,18 @@ describe('Rule 2 NO_ACTIVE_INCIDENTS', () => {
   test('severity derived from priority when not given', () => {
     assert.equal(evaluateIncidents([inc({ priority: 'Highest' })], P, 'payments').status, 'BLOCK');
   });
-  test('a site with no incident issue type is stated in the rule result, not hidden', () => {
+  test('no incident issue type on the site warns: it never passes silently', () => {
     const r = evaluateIncidents([], P, 'payments', { incidents: { ok: true, notApplicable: true } });
-    assert.equal(r.status, 'PASS');
+    assert.equal(r.status, 'WARN');
     assert.equal(r.code, 'NO_INCIDENT_TYPE');
-    assert.match(r.message, /Not checked/);
+    assert.match(r.message, /not checked/);
+  });
+  test('the incident check can be turned off in policy, and says so', () => {
+    const { policy } = normalizePolicy({ checkIncidents: false });
+    const r = evaluateIncidents([inc({ severity: 'P1' })], policy, 'payments', { incidents: { ok: false } });
+    assert.equal(r.status, 'PASS');
+    assert.equal(r.code, 'INCIDENT_CHECK_OFF');
+    assert.match(r.message, /turned off/);
   });
   test('an incident matches the service through a component as well as a label', () => {
     assert.equal(evaluateIncidents([inc({ severity: 'P1', services: ['Payments'] })], P, 'payments').status, 'BLOCK');

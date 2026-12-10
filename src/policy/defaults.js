@@ -13,30 +13,41 @@ export const DEFAULT_POLICY = Object.freeze({
   maxOverrideHours: 72,
   allowMcpOverrides: true,
   failClosed: true,
+  checkIncidents: true,
   incidentProjectKeys: Object.freeze([]),
   incidentIssueTypes: Object.freeze(['Incident', '[System] Incident']),
 });
 
-const isNonNegInt = (v) => Number.isInteger(v) && v >= 0;
-const isPosInt = (v) => Number.isInteger(v) && v > 0;
-const isBool = (v) => typeof v === 'boolean';
-const isStringList = (v) =>
-  Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === 'string' && s.trim() !== '');
+// Every number has a ceiling: a threshold large enough to switch a rule off is rejected,
+// and nothing can overflow a date or a query.
+export const LIMITS = Object.freeze({
+  maxOpenBlockers: 100,
+  maxStaleDocDays: 3650,
+  maxOverrideHours: 720,
+  listItems: 50,
+  itemLength: 100,
+});
 
-const isKeyList = (v) => Array.isArray(v) && v.every((s) => typeof s === 'string' && /^[A-Z][A-Z0-9_]{1,9}$/.test(s));
+const intIn = (min, max) => (v) => Number.isInteger(v) && v >= min && v <= max;
+const isBool = (v) => typeof v === 'boolean';
+const isName = (s) => typeof s === 'string' && s.trim() !== '' && s.length <= LIMITS.itemLength;
+const isStringList = (v) => Array.isArray(v) && v.length > 0 && v.length <= LIMITS.listItems && v.every(isName);
+const isKeyList = (v) =>
+  Array.isArray(v) && v.length <= LIMITS.listItems && v.every((s) => typeof s === 'string' && /^[A-Z][A-Z0-9_]{1,9}$/.test(s));
 
 const CHECKS = {
-  maxOpenBlockers: isNonNegInt,
+  maxOpenBlockers: intIn(0, LIMITS.maxOpenBlockers),
   blockerPriorities: isStringList,
   blockerLabels: isStringList,
   blockOnActiveP1: isBool,
   warnOnActiveP2: isBool,
   requireRollbackRunbook: isBool,
-  maxStaleDocDays: isPosInt,
+  maxStaleDocDays: intIn(1, LIMITS.maxStaleDocDays),
   allowOverrides: isBool,
-  maxOverrideHours: isPosInt,
+  maxOverrideHours: intIn(1, LIMITS.maxOverrideHours),
   allowMcpOverrides: isBool,
   failClosed: isBool,
+  checkIncidents: isBool,
   incidentProjectKeys: isKeyList,
   incidentIssueTypes: isStringList,
 };

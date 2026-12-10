@@ -364,12 +364,27 @@ describe('evaluate-release-gate action', () => {
     assert.equal(r.rules[2].code, 'NO_RUNBOOK');
   });
 
-  test('a site with no incident issue type says so in the incident rule result', async () => {
+  test('a site with no incident issue type warns until an admin turns the incident check off', async () => {
     site.issueTypes = [{ id: '10001', name: 'Task' }];
     const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
-    assert.equal(r.verdict, 'PASS');
+    assert.equal(r.verdict, 'WARN');
     assert.equal(r.rules[1].code, 'NO_INCIDENT_TYPE');
-    assert.match(r.rules[1].message, /Not checked/);
+    assert.equal(r.warnings[0].rule, 'NO_ACTIVE_INCIDENTS');
+
+    store.set('policy:v1', { checkIncidents: false });
+    calls.length = 0;
+    const off = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(off.verdict, 'PASS');
+    assert.equal(off.rules[1].code, 'INCIDENT_CHECK_OFF');
+    assert.equal(calls.filter((c) => c.path === '/rest/api/3/issuetype').length, 0);
+  });
+
+  test('a misspelt incident type name cannot hide a P1: the gate warns instead of passing', async () => {
+    site.incidents = [issue('OPS-3', { priority: { name: 'Highest' }, labels: ['service:payments'] })];
+    store.set('policy:v1', { incidentIssueTypes: ['Incidnet'] });
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(r.verdict, 'WARN');
+    assert.equal(r.rules[1].code, 'NO_INCIDENT_TYPE');
   });
 
   test('with incident projects configured, a missing incident type is a failed read, not a pass', async () => {

@@ -30,6 +30,7 @@ const SECTIONS = [
   {
     title: 'Incidents',
     fields: [
+      { key: 'checkIncidents', type: 'toggle', label: 'Check incidents', help: 'Off: the incident rule is skipped. Use this on a site with no incident issue type.' },
       { key: 'blockOnActiveP1', type: 'toggle', label: 'Block on an active P1 incident' },
       { key: 'warnOnActiveP2', type: 'toggle', label: 'Warn on an active P2 incident' },
       { key: 'incidentIssueTypes', type: 'list', label: 'Incident issue types', help: 'Comma-separated issue type names.' },

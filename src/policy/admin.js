@@ -3,7 +3,7 @@
 import { DEFAULT_POLICY, normalizePolicy } from './defaults.js';
 
 export const LIST_KEYS = Object.freeze(['blockerPriorities', 'blockerLabels', 'incidentProjectKeys', 'incidentIssueTypes']);
-export const HISTORY_LIMIT = 20;
+export const HISTORY_SHOWN = 20;
 
 export class PolicyError extends Error {
   constructor(message, invalid = []) {
@@ -13,10 +13,13 @@ export class PolicyError extends Error {
   }
 }
 
-const toList = (v) =>
-  (Array.isArray(v) ? v : String(v ?? '').split(','))
-    .map((s) => String(s).trim())
-    .filter((s) => s !== '');
+// Text becomes a list. A list is kept only if every item is text; anything else is passed
+// through untouched so that validation rejects it instead of coercing it.
+const toList = (v) => {
+  if (typeof v === 'string') return v.split(',').map((s) => s.trim()).filter((s) => s !== '');
+  if (Array.isArray(v) && v.every((s) => typeof s === 'string')) return v.map((s) => s.trim()).filter((s) => s !== '');
+  return v;
+};
 
 /**
  * Turn the admin form's values into a policy candidate. Text fields arrive as strings:
@@ -30,7 +33,9 @@ export function parsePolicyForm(form) {
     if (!(key in src)) continue;
     const value = src[key];
     if (LIST_KEYS.includes(key)) {
-      out[key] = key === 'incidentProjectKeys' ? toList(value).map((s) => s.toUpperCase()) : toList(value);
+      const list = toList(value);
+      const allText = Array.isArray(list) && list.every((s) => typeof s === 'string');
+      out[key] = key === 'incidentProjectKeys' && allText ? list.map((s) => s.toUpperCase()) : list;
     } else if (typeof DEFAULT_POLICY[key] === 'number') {
       out[key] = typeof value === 'string' && /^\d{1,6}$/.test(value.trim()) ? Number(value.trim()) : value;
     } else {
@@ -59,8 +64,17 @@ export function diffPolicy(before, after) {
     .map((key) => ({ key, from: before[key], to: after[key] }));
 }
 
-/** Newest first, capped. Entries: { at, by, action, changes }. */
-export function appendHistory(history, entry, limit = HISTORY_LIMIT) {
-  const list = Array.isArray(history) ? history : [];
-  return [entry, ...list].slice(0, limit);
+/**
+ * Storage key for one history entry. Each change is its own key, so two admins saving at
+ * once both leave a record and old entries are never pushed out. The time is stored
+ * inverted, so that the newest entry sorts first.
+ */
+export function historyKey(prefix, at, id) {
+  const inverted = String(9999999999999 - new Date(at).getTime()).padStart(13, '0');
+  return `${prefix}${inverted}:${id}`;
+}
+
+/** Newest first, whatever order storage returned them in. */
+export function sortHistory(entries) {
+  return [...(entries || [])].sort((a, b) => String(b.at).localeCompare(String(a.at)));
 }

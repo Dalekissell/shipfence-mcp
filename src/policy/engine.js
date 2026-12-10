@@ -20,6 +20,7 @@ export const CODE = Object.freeze({
   OK: 'OK',
   SOURCE_UNAVAILABLE: 'SOURCE_UNAVAILABLE',
   NO_INCIDENT_TYPE: 'NO_INCIDENT_TYPE',
+  INCIDENT_CHECK_OFF: 'INCIDENT_CHECK_OFF',
   OPEN_BLOCKERS: 'OPEN_BLOCKERS',
   ACTIVE_P1: 'ACTIVE_P1',
   ACTIVE_P2: 'ACTIVE_P2',
@@ -122,14 +123,20 @@ export function incidentMatchesService(incident, serviceName) {
 
 export function evaluateIncidents(incidents, policy, serviceName, sources = {}) {
   const rule = RULES.NO_ACTIVE_INCIDENTS;
+  if (!policy.checkIncidents) {
+    return { rule, status: STATUS.PASS, code: CODE.INCIDENT_CHECK_OFF, message: 'Not checked: the incident check is turned off in policy.', evidence: [] };
+  }
   if (sourceFailed(sources, 'incidents')) return failedSourceResult(rule, 'incidents', sources, policy);
   if (sources.incidents && sources.incidents.notApplicable) {
-    // Stated as its own rule result so nobody mistakes "nothing to check" for "checked and clean".
+    // No issue type named in incidentIssueTypes exists. That is either a site without
+    // incidents or a misspelt type name, and the gate cannot tell which. It never passes
+    // silently: it warns until an admin fixes the names or turns the check off.
     return {
       rule,
-      status: STATUS.PASS,
+      status: STATUS.WARN,
       code: CODE.NO_INCIDENT_TYPE,
-      message: 'Not checked: no incident issue type exists on this site. Set incidentProjectKeys in policy to make this a failure.',
+      message:
+        'Incidents were not checked: no issue type named in incidentIssueTypes exists on this site. Correct the names, or turn off the incident check, on the ShipFence policy page.',
       evidence: [],
     };
   }

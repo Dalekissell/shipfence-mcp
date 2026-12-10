@@ -22,10 +22,10 @@ Runs the ShipFence release gate through the ShipFence MCP server. The verdict is
 
 1. Call the ShipFence MCP tool `evaluate-release-gate`.
    - Set `projectKey` to the argument. It may also hold an issue key such as `SHIP-12`.
-   - Add `serviceName` or `releaseTag` only if the user gave them.
+   - Add `serviceName` or `releaseTag` only for a project key, never for an issue key.
    - Gate by issue key when an override may be needed. Overrides apply to one issue key only.
    - If the result has `evidenceRedacted: true`, some evidence shows keys and links without text. Print what you received. Do not guess the rest.
-   - The result's `scope` shows what was checked. For an issue, its own fix version and service are used, whatever you pass.
+   - The result's `scope` shows what was checked. For an issue, its own fix version and service are used, whatever you pass. A different value you pass gives a `SCOPE` warning.
 2. If the verdict is BLOCK, or the call fails, or the result has an error code, treat it as BLOCK:
    - Do not open a PR, push, merge or deploy.
    - Print each entry in `failedRules` with its evidence links from `evidenceLinks`.

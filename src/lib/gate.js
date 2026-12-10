@@ -58,7 +58,7 @@ export async function runGate(rawInput, { reader, now = new Date() }) {
   const baseUrl = await jiraBaseUrl(reader);
   const [blockers, incidents, runbooks, overrides] = await Promise.all([
     fetchBlockers(reader, scope, baseUrl),
-    fetchIncidents(reader, policy, baseUrl),
+    policy.checkIncidents ? fetchIncidents(reader, policy, baseUrl) : { ok: true, items: [] },
     fetchRunbooks(reader, scope),
     loadOverrides(target, now),
   ]);

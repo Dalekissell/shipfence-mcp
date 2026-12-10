@@ -4,10 +4,11 @@
 import { kvs, WhereConditions } from '@forge/kvs';
 import { normalizePolicy } from '../policy/defaults.js';
 import { pruneOverrides } from '../policy/engine.js';
-import { validatePolicy, diffPolicy, appendHistory } from '../policy/admin.js';
+import { randomUUID } from 'node:crypto';
+import { validatePolicy, diffPolicy, historyKey, sortHistory, HISTORY_SHOWN } from '../policy/admin.js';
 
 const POLICY_KEY = 'policy:v1';
-const POLICY_HISTORY_KEY = 'policy-history:v1';
+const POLICY_HISTORY_PREFIX = 'policy-history:v1:';
 const OVERRIDE_PREFIX = 'override:v1:';
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
@@ -36,17 +37,31 @@ export async function loadStoredPolicy() {
   return { ...envPolicy(), ...stored };
 }
 
-/** Recent policy changes, newest first: [{ at, by, action, changes }]. */
-export async function loadPolicyHistory() {
-  const history = await kvs.get(POLICY_HISTORY_KEY);
-  return Array.isArray(history) ? history : [];
+async function queryAll(prefix, maxPages = MAX_PAGES) {
+  const all = [];
+  let cursor;
+  for (let page = 0; page < maxPages; page += 1) {
+    let q = kvs.query().where('key', WhereConditions.beginsWith(prefix)).limit(PAGE_SIZE);
+    if (cursor) q = q.cursor(cursor);
+    const { results, nextCursor } = await q.getMany();
+    all.push(...results.map((r) => r.value));
+    if (!nextCursor) break;
+    cursor = nextCursor;
+  }
+  return all;
+}
+
+/** Recent policy changes, newest first: [{ at, by, action, changes }]. Entries are never deleted. */
+export async function loadPolicyHistory(limit = HISTORY_SHOWN) {
+  // Keys sort newest first, so the first page already holds the latest entries.
+  return sortHistory(await queryAll(POLICY_HISTORY_PREFIX, 1)).slice(0, limit);
 }
 
 async function recordPolicyChange(before, after, { by, now, action }) {
   const changes = diffPolicy(before, after);
   if (changes.length === 0) return changes;
-  const entry = { at: new Date(now).toISOString(), by: by ?? null, action, changes };
-  await kvs.set(POLICY_HISTORY_KEY, appendHistory(await loadPolicyHistory(), entry));
+  const at = new Date(now).toISOString();
+  await kvs.set(historyKey(POLICY_HISTORY_PREFIX, at, randomUUID()), { at, by: by ?? null, action, changes });
   return changes;
 }
 
@@ -72,17 +87,7 @@ export async function resetPolicy({ by, now = new Date() } = {}) {
 }
 
 export async function loadOverrides(target, now) {
-  const prefix = `${OVERRIDE_PREFIX}${keyPart(target)}:`;
-  const all = [];
-  let cursor;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
-    let q = kvs.query().where('key', WhereConditions.beginsWith(prefix)).limit(PAGE_SIZE);
-    if (cursor) q = q.cursor(cursor);
-    const { results, nextCursor } = await q.getMany();
-    all.push(...results.map((r) => r.value));
-    if (!nextCursor) break;
-    cursor = nextCursor;
-  }
+  const all = await queryAll(`${OVERRIDE_PREFIX}${keyPart(target)}:`);
   // Expired records stay in storage as the audit trail; only live ones are returned.
   return pruneOverrides(all, now);
 }
