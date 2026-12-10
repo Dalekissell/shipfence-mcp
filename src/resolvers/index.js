@@ -4,9 +4,11 @@
 import Resolver from '@forge/resolver';
 import api from '@forge/api';
 import { runGate, recordOverride } from '../lib/gate.js';
+import { viewerHasPermission } from '../lib/sources.js';
 
 const resolver = new Resolver();
 
+// The issue key comes from the Forge context, never from the browser payload.
 const issueKeyFrom = (context) => context?.extension?.issue?.key;
 
 const safe = (fn) => async (req) => {
@@ -26,17 +28,23 @@ resolver.define(
 
 resolver.define(
   'override',
-  safe(async ({ payload, context }) =>
-    recordOverride(
+  safe(async ({ payload, context }) => {
+    const requester = api.asUser();
+    const o = await recordOverride(
       {
         issueKey: issueKeyFrom(context),
         approver: payload?.approver,
         reason: payload?.reason,
         expiresHours: payload?.expiresHours,
       },
-      { requester: api.asUser(), recordedBy: context?.accountId || null },
-    ),
-  ),
+      {
+        requester,
+        recordedBy: context?.accountId || null,
+        canEdit: (issueKey) => viewerHasPermission(requester, 'EDIT_ISSUES', issueKey),
+      },
+    );
+    return { id: o.id, expiresAt: o.expiresAt };
+  }),
 );
 
 export const handler = resolver.getDefinitions();

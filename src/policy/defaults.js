@@ -13,6 +13,7 @@ export const DEFAULT_POLICY = Object.freeze({
   maxOverrideHours: 72,
   failClosed: true,
   incidentProjectKeys: Object.freeze([]),
+  incidentIssueTypes: Object.freeze(['Incident', '[System] Incident']),
 });
 
 const isNonNegInt = (v) => Number.isInteger(v) && v >= 0;
@@ -35,6 +36,7 @@ const CHECKS = {
   maxOverrideHours: isPosInt,
   failClosed: isBool,
   incidentProjectKeys: isKeyList,
+  incidentIssueTypes: isStringList,
 };
 
 /**

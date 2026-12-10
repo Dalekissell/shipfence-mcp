@@ -1,5 +1,5 @@
-// Atlassian product lookups. Each returns { ok, items, error } and never throws, so a
-// failing source becomes an explicit "could not verify" rule result (fail closed).
+// Atlassian product lookups. Each fetch* returns { ok, items, error } and never throws, so
+// a failing source becomes an explicit "could not verify" rule result (fail closed).
 //
 // `requester` is api.asApp() for MCP actions (remote MCP clients have no user consent
 // entry) or api.asUser() for the Jira panel (respects the viewer's permissions).
@@ -7,14 +7,14 @@
 import { route } from '@forge/api';
 import { blockerJql, incidentJql, runbookCql } from '../policy/inputs.js';
 
-const MAX_RESULTS = 100;
+const PAGE_SIZE = 100;
+const MAX_PAGES = 10;
 const ISSUE_FIELDS = ['summary', 'priority', 'labels', 'status', 'components'];
+const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
 
 async function readJson(res, what) {
-  if (!res.ok) {
-    // Status only: response bodies can echo issue data and are not logged.
-    throw new Error(`${what} returned HTTP ${res.status}`);
-  }
+  // Status only: response bodies can echo issue data and are never logged or returned.
+  if (!res.ok) throw new Error(`${what} returned HTTP ${res.status}`);
   return res.json();
 }
 
@@ -27,14 +27,26 @@ export async function jiraBaseUrl(requester) {
   }
 }
 
-async function searchIssues(requester, jql) {
-  const res = await requester.requestJira(route`/rest/api/3/search/jql`, {
-    method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ jql, fields: ISSUE_FIELDS, maxResults: MAX_RESULTS }),
-  });
-  const data = await readJson(res, 'Jira search');
-  return { issues: data.issues || [], truncated: data.isLast === false };
+/**
+ * Every match for a JQL query. Throws when the result is larger than the cap: a partial
+ * read could hide a blocker, so the caller treats it as "could not verify".
+ */
+async function searchAll(requester, jql) {
+  const issues = [];
+  let nextPageToken;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const body = { jql, fields: ISSUE_FIELDS, maxResults: PAGE_SIZE, ...(nextPageToken ? { nextPageToken } : {}) };
+    const res = await requester.requestJira(route`/rest/api/3/search/jql`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(body),
+    });
+    const data = await readJson(res, 'Jira search');
+    issues.push(...(data.issues || []));
+    nextPageToken = data.nextPageToken;
+    if (!nextPageToken || data.isLast === true) return issues;
+  }
+  throw new Error(`Jira search matched more than ${PAGE_SIZE * MAX_PAGES} issues; narrow the scope`);
 }
 
 function toIssue(raw, baseUrl) {
@@ -52,31 +64,44 @@ function toIssue(raw, baseUrl) {
 
 export async function fetchBlockers(requester, scope, baseUrl) {
   try {
-    const { issues, truncated } = await searchIssues(requester, blockerJql(scope));
-    return { ok: true, items: issues.map((i) => toIssue(i, baseUrl)), truncated };
+    const issues = await searchAll(requester, blockerJql(scope));
+    return { ok: true, items: issues.map((i) => toIssue(i, baseUrl)) };
   } catch (e) {
     return { ok: false, items: [], error: e.message };
   }
 }
 
+/**
+ * Open incidents. Incident issue types are looked up by name (policy.incidentIssueTypes)
+ * and searched by id. A site with no such type has no incidents to check: that is reported
+ * as an empty, successful read with a note, not as a failure.
+ */
 export async function fetchIncidents(requester, policy, baseUrl) {
   try {
-    const { issues, truncated } = await searchIssues(requester, incidentJql(policy));
+    const types = await readJson(
+      await requester.requestJira(route`/rest/api/3/issuetype`, { headers: { Accept: 'application/json' } }),
+      'Jira issue types',
+    );
+    const wanted = policy.incidentIssueTypes.map((n) => n.trim().toLowerCase());
+    const issueTypeIds = [...new Set((types || []).filter((t) => wanted.includes(String(t.name).trim().toLowerCase())).map((t) => String(t.id)))];
+    if (issueTypeIds.length === 0) {
+      return { ok: true, items: [], note: 'No incident issue type exists on this site, so there were no incidents to check.' };
+    }
+    const issues = await searchAll(requester, incidentJql({ incidentProjectKeys: policy.incidentProjectKeys, issueTypeIds }));
     const items = issues.map((raw) => {
       const i = toIssue(raw, baseUrl);
       return { ...i, services: [...i.labels, ...i.components] };
     });
-    return { ok: true, items, truncated };
+    return { ok: true, items };
   } catch (e) {
-    // Sites without JSM have no Incident issue type: JQL returns 400. Surface it plainly.
-    const hint = / 400$/.test(e.message) ? '; is Jira Service Management installed with an Incident issue type?' : '';
-    return { ok: false, items: [], error: `${e.message}${hint}` };
+    return { ok: false, items: [], error: e.message };
   }
 }
 
 export async function fetchRunbooks(requester, scope) {
   try {
     const cql = runbookCql(scope);
+    // Sorted newest first, so the first page always holds the freshest runbook.
     const res = await requester.requestConfluence(route`/wiki/rest/api/search?cql=${cql}&limit=10`, {
       headers: { Accept: 'application/json' },
     });
@@ -85,7 +110,7 @@ export async function fetchRunbooks(requester, scope) {
     const items = (data.results || [])
       .filter((r) => r.content && r.content.type === 'page')
       .map((r) => ({
-        id: r.content.id,
+        id: String(r.content.id),
         title: r.content.title || r.title || 'Untitled',
         lastUpdated: r.lastModified || r.content.version?.when || null,
         url: base && r.content._links?.webui ? `${base}${r.content._links.webui}` : null,
@@ -94,16 +119,6 @@ export async function fetchRunbooks(requester, scope) {
   } catch (e) {
     return { ok: false, items: [], error: e.message };
   }
-}
-
-/** Post an Atlassian Document Format comment on an issue. Throws on failure. */
-export async function postIssueComment(requester, issueKey, adf) {
-  const res = await requester.requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
-    method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({ body: adf }),
-  });
-  return readJson(res, 'Jira add comment');
 }
 
 /**
@@ -123,21 +138,39 @@ export async function issueContext(requester, issueKey) {
   };
 }
 
-/** True if the issue exists and is visible to the requester. */
-export async function issueExists(requester, issueKey) {
-  const res = await requester.requestJira(route`/rest/api/3/issue/${issueKey}?fields=summary`, {
-    headers: { Accept: 'application/json' },
+/** Post an Atlassian Document Format comment on an issue. Throws on failure. */
+export async function postIssueComment(requester, issueKey, adf) {
+  const res = await requester.requestJira(route`/rest/api/3/issue/${issueKey}/comment`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ body: adf }),
   });
-  return res.ok;
+  return readJson(res, 'Jira add comment');
 }
 
-/** Does this Atlassian account have EDIT_ISSUES on the issue? Checked as the app. */
-export async function userCanEditIssue(requester, accountId, issueKey) {
-  const res = await requester.requestJira(
-    route`/rest/api/3/user/permission/search?permissions=EDIT_ISSUES&issueKey=${issueKey}&accountId=${accountId}&maxResults=1`,
-    { headers: { Accept: 'application/json' } },
-  );
-  if (!res.ok) throw new Error(`Jira permission check returned HTTP ${res.status}`);
-  const users = await res.json();
+/**
+ * Does this Atlassian account hold a permission? Asked as the app (MCP path). Pass exactly
+ * one of issueKey or projectKey. Throws if Jira cannot answer.
+ */
+export async function accountHasPermission(requester, accountId, permission, { issueKey, projectKey }) {
+  const res = issueKey
+    ? await requester.requestJira(
+        route`/rest/api/3/user/permission/search?permissions=${permission}&issueKey=${issueKey}&accountId=${accountId}&maxResults=1`,
+        { headers: { Accept: 'application/json' } },
+      )
+    : await requester.requestJira(
+        route`/rest/api/3/user/permission/search?permissions=${permission}&projectKey=${projectKey}&accountId=${accountId}&maxResults=1`,
+        { headers: { Accept: 'application/json' } },
+      );
+  const users = await readJson(res, 'Jira permission check');
   return Array.isArray(users) && users.some((u) => u.accountId === accountId);
+}
+
+/** Does the current user hold a permission on the issue? Asked as the user (panel path). */
+export async function viewerHasPermission(requester, permission, issueKey) {
+  const res = await requester.requestJira(route`/rest/api/3/mypermissions?issueKey=${issueKey}&permissions=${permission}`, {
+    headers: { Accept: 'application/json' },
+  });
+  const data = await readJson(res, 'Jira permission check');
+  return data.permissions?.[permission]?.havePermission === true;
 }

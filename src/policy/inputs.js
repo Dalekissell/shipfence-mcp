@@ -62,16 +62,20 @@ export function quote(value) {
   return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
+/** Open issues in scope. Blocker filtering happens in the engine, from policy. */
 export function blockerJql({ projectKey, issueKey, releaseTag }) {
-  const parts = [`project = ${quote(projectKey)}`, 'statusCategory != Done'];
-  if (releaseTag) parts.push(`fixVersion = ${quote(releaseTag)}`);
-  // Linked issues of the gated issue count too.
-  if (issueKey) parts[0] = `(project = ${quote(projectKey)} OR issue in linkedIssues(${quote(issueKey)}))`;
-  return `${parts.join(' AND ')} ORDER BY priority DESC, key ASC`;
+  let scope = `project = ${quote(projectKey)}`;
+  if (releaseTag) scope += ` AND fixVersion = ${quote(releaseTag)}`;
+  // Issues linked to the gated issue count whatever their project or fix version.
+  if (issueKey) scope = `((${scope}) OR issue in linkedIssues(${quote(issueKey)}))`;
+  return `${scope} AND statusCategory != Done ORDER BY priority DESC, key ASC`;
 }
 
-export function incidentJql({ incidentProjectKeys = [] } = {}) {
-  const parts = ['issuetype = Incident', 'statusCategory != Done'];
+/** Open incidents. Issue types go in by numeric id: a missing type name would be a JQL error. */
+export function incidentJql({ incidentProjectKeys = [], issueTypeIds = [] } = {}) {
+  const ids = issueTypeIds.map(String).filter((id) => /^[0-9]+$/.test(id));
+  if (ids.length === 0) throw new InputError('incidentJql needs at least one issue type id.');
+  const parts = [`issuetype in (${ids.join(', ')})`, 'statusCategory != Done'];
   const keys = incidentProjectKeys.filter((k) => PROJECT_KEY.test(k));
   if (keys.length) parts.unshift(`project in (${keys.map(quote).join(', ')})`);
   return `${parts.join(' AND ')} ORDER BY priority DESC, key ASC`;

@@ -4,15 +4,15 @@
   "private": true,
   "description": "Deterministic release-readiness gate for Jira, JSM and Confluence, exposed as a Jira panel and a Rovo MCP server.",
   "license": "MIT",
-  "type": "module",
   "scripts": {
     "test": "node --test --experimental-test-module-mocks test/*.test.js",
     "lint": "forge lint",
-    "gate": "npm test && node scripts/lint-local.mjs",
-    "lint:local": "node scripts/lint-local.mjs"
+    "gate": "npm test && node scripts/lint-local.mjs && node scripts/bundle-check.mjs",
+    "lint:local": "node scripts/lint-local.mjs",
+    "build:check": "node scripts/bundle-check.mjs"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.12"
   },
   "dependencies": {
     "@forge/api": "^8.6.0",

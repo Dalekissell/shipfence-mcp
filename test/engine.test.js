@@ -8,6 +8,9 @@ import {
   evaluateRunbook,
   isOverrideValid,
   findActiveOverride,
+  overrideCovers,
+  coverageFor,
+  CODE,
   buildOverride,
   pruneOverrides,
   normalizeSeverity,
@@ -214,9 +217,17 @@ describe('Rule 4 OVERRIDE_CHECK: validity and expiry edges', () => {
     assert.equal(isOverrideValid(ov({ reason: undefined }), 'SHIP-1', NOW), false);
     assert.equal(isOverrideValid(null, 'SHIP-1', NOW), false);
   });
-  test('picks the longest-running valid override, ties by id', () => {
-    const list = [ov({ id: 'b', expiresAt: hoursFromNow(2) }), ov({ id: 'c', expiresAt: hoursFromNow(8) }), ov({ id: 'a', expiresAt: hoursFromNow(8) }), ov({ id: 'x', expiresAt: daysAgo(1) })];
-    assert.equal(findActiveOverride(list, 'SHIP-1', NOW).id, 'a');
+  test('picks the longest-running covering override, ties by id', () => {
+    const blocked = [{ rule: RULES.NO_OPEN_BLOCKERS, status: 'BLOCK', code: CODE.OPEN_BLOCKERS, evidence: [{ id: 'A-1' }] }];
+    const covers = coverageFor(blocked);
+    const list = [
+      ov({ id: 'b', covers, expiresAt: hoursFromNow(2) }),
+      ov({ id: 'c', covers, expiresAt: hoursFromNow(8) }),
+      ov({ id: 'a', covers, expiresAt: hoursFromNow(8) }),
+      ov({ id: 'x', covers, expiresAt: daysAgo(1) }),
+      ov({ id: 'longest-but-uncovered', covers: [], expiresAt: hoursFromNow(50) }),
+    ];
+    assert.equal(findActiveOverride(list, 'SHIP-1', NOW, blocked).id, 'a');
   });
   test('prune drops expired and exactly-expiring overrides', () => {
     const kept = pruneOverrides([ov({ id: 'keep' }), ov({ id: 'gone', expiresAt: NOW }), ov({ id: 'old', expiresAt: daysAgo(1) })], NOW);
@@ -225,12 +236,18 @@ describe('Rule 4 OVERRIDE_CHECK: validity and expiry edges', () => {
 });
 
 describe('buildOverride', () => {
-  const req = (over = {}) => ({ target: 'SHIP-1', approver: 'Ana Lead', reason: 'Hotfix for checkout outage', expiresHours: 4, now: NOW, id: 'id1', ...over });
+  const COVERS = [{ rule: 'NO_OPEN_BLOCKERS', code: 'OPEN_BLOCKERS', ids: ['A-2', 'A-1'] }];
+  const req = (over = {}) => ({ target: 'SHIP-1', approver: 'Ana Lead', reason: 'Hotfix for checkout outage', expiresHours: 4, now: NOW, id: 'id1', covers: COVERS, ...over });
   test('builds a time-boxed record', () => {
     const o = buildOverride(req());
     assert.equal(o.createdAt, NOW);
     assert.equal(o.expiresAt, hoursFromNow(4));
     assert.equal(o.approver, 'Ana Lead');
+    assert.deepEqual(o.covers, [{ rule: 'NO_OPEN_BLOCKERS', code: 'OPEN_BLOCKERS', ids: ['A-1', 'A-2'] }]);
+  });
+  test('refuses when the gate is not blocked (nothing to cover)', () => {
+    assert.throws(() => buildOverride(req({ covers: [] })), /not blocked/);
+    assert.throws(() => buildOverride(req({ covers: undefined })), /not blocked/);
   });
   test('accepts numeric strings for hours', () => {
     assert.equal(buildOverride(req({ expiresHours: '2' })).expiresAt, hoursFromNow(2));
@@ -256,6 +273,8 @@ describe('buildOverride', () => {
     assert.equal(isOverrideValid(o, 'SHIP-1', o.expiresAt), false);
   });
 });
+
+const COVER_A1 = [{ rule: 'NO_OPEN_BLOCKERS', code: 'OPEN_BLOCKERS', ids: ['A-1'] }];
 
 describe('evaluateGate aggregate', () => {
   test('clean release: PASS, score 100', () => {
@@ -293,7 +312,7 @@ describe('evaluateGate aggregate', () => {
   test('valid override turns BLOCK into PASS (OVERRIDDEN) but keeps raw verdict, score and failures', () => {
     const r = evaluateGate(cleanInput({
       issues: [{ key: 'A-1', priority: 'Highest', statusCategory: 'x' }],
-      overrides: [{ id: 'o1', target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: daysAgo(0.1), expiresAt: hoursFromNow(2) }],
+      overrides: [{ id: 'o1', target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: daysAgo(0.1), expiresAt: hoursFromNow(2), covers: COVER_A1 }],
     }));
     assert.equal(r.verdict, 'PASS');
     assert.equal(r.verdictLabel, 'PASS (OVERRIDDEN)');
@@ -307,7 +326,7 @@ describe('evaluateGate aggregate', () => {
   test('expired override does not apply', () => {
     const r = evaluateGate(cleanInput({
       issues: [{ key: 'A-1', priority: 'Highest', statusCategory: 'x' }],
-      overrides: [{ id: 'o1', target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: daysAgo(2), expiresAt: daysAgo(1) }],
+      overrides: [{ id: 'o1', target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: daysAgo(2), expiresAt: daysAgo(1), covers: COVER_A1 }],
     }));
     assert.equal(r.verdict, 'BLOCK');
     assert.equal(r.override, null);
@@ -315,7 +334,7 @@ describe('evaluateGate aggregate', () => {
   test('override for another target does not apply', () => {
     const r = evaluateGate(cleanInput({
       issues: [{ key: 'A-1', priority: 'Highest', statusCategory: 'x' }],
-      overrides: [{ id: 'o1', target: 'SHIP-2', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: daysAgo(0.1), expiresAt: hoursFromNow(2) }],
+      overrides: [{ id: 'o1', target: 'SHIP-2', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: daysAgo(0.1), expiresAt: hoursFromNow(2), covers: COVER_A1 }],
     }));
     assert.equal(r.verdict, 'BLOCK');
   });
@@ -323,13 +342,13 @@ describe('evaluateGate aggregate', () => {
     const r = evaluateGate(cleanInput({
       policy: { allowOverrides: false },
       issues: [{ key: 'A-1', priority: 'Highest', statusCategory: 'x' }],
-      overrides: [{ id: 'o1', target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: daysAgo(0.1), expiresAt: hoursFromNow(2) }],
+      overrides: [{ id: 'o1', target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: daysAgo(0.1), expiresAt: hoursFromNow(2), covers: COVER_A1 }],
     }));
     assert.equal(r.verdict, 'BLOCK');
   });
   test('override on a passing gate is not flagged as overridden', () => {
     const r = evaluateGate(cleanInput({
-      overrides: [{ id: 'o1', target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: daysAgo(0.1), expiresAt: hoursFromNow(2) }],
+      overrides: [{ id: 'o1', target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: daysAgo(0.1), expiresAt: hoursFromNow(2), covers: COVER_A1 }],
     }));
     assert.equal(r.verdictLabel, 'PASS');
     assert.equal(r.override, null);
@@ -351,5 +370,67 @@ describe('evaluateGate aggregate', () => {
   test('scoreFor clamps', () => {
     assert.equal(scoreFor([{ status: 'BLOCK' }, { status: 'BLOCK' }, { status: 'BLOCK' }]), 0);
     assert.equal(scoreFor([]), 100);
+  });
+});
+
+describe('override coverage: an override never excuses a new failure', () => {
+  const A1 = { key: 'A-1', priority: 'Highest', statusCategory: 'x' };
+  const A2 = { key: 'A-2', priority: 'Highest', statusCategory: 'x' };
+  const ovr = (covers) => ({ id: 'o1', target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: daysAgo(0.1), expiresAt: hoursFromNow(2), covers });
+
+  test('covers the same blocker it was approved for', () => {
+    assert.equal(evaluateGate(cleanInput({ issues: [A1], overrides: [ovr(COVER_A1)] })).verdictLabel, 'PASS (OVERRIDDEN)');
+  });
+  test('a second blocker appearing later is not covered', () => {
+    const r = evaluateGate(cleanInput({ issues: [A1, A2], overrides: [ovr(COVER_A1)] }));
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(r.override, null);
+    assert.match(r.rules.find((x) => x.rule === RULES.OVERRIDE_CHECK).message, /does not cover/);
+  });
+  test('still covers when one of the approved blockers is fixed', () => {
+    const covers = [{ rule: 'NO_OPEN_BLOCKERS', code: 'OPEN_BLOCKERS', ids: ['A-1', 'A-2'] }];
+    assert.equal(evaluateGate(cleanInput({ issues: [A2], overrides: [ovr(covers)] })).verdictLabel, 'PASS (OVERRIDDEN)');
+  });
+  test('a new P1 incident is not covered by a blocker override', () => {
+    const r = evaluateGate(cleanInput({
+      issues: [A1],
+      incidents: [{ key: 'O-1', severity: 'P1', services: ['payments'], statusCategory: 'x' }],
+      overrides: [ovr(COVER_A1)],
+    }));
+    assert.equal(r.verdict, 'BLOCK');
+  });
+  test('an override for an unreadable source does not cover real blockers found later', () => {
+    const covers = [{ rule: 'NO_OPEN_BLOCKERS', code: 'SOURCE_UNAVAILABLE', ids: [] }];
+    const down = evaluateGate(cleanInput({ sources: { jira: { ok: false, error: '503' } }, overrides: [ovr(covers)] }));
+    assert.equal(down.verdictLabel, 'PASS (OVERRIDDEN)');
+    const back = evaluateGate(cleanInput({ issues: [A1], overrides: [ovr(covers)] }));
+    assert.equal(back.verdict, 'BLOCK');
+  });
+  test('a missing-runbook override does not cover blockers', () => {
+    const covers = [{ rule: 'RUNBOOK_FRESHNESS', code: 'NO_RUNBOOK', ids: [] }];
+    assert.equal(evaluateGate(cleanInput({ docs: [], overrides: [ovr(covers)] })).verdictLabel, 'PASS (OVERRIDDEN)');
+    assert.equal(evaluateGate(cleanInput({ docs: [], issues: [A1], overrides: [ovr(covers)] })).verdict, 'BLOCK');
+  });
+  test('an override with no or malformed covers excuses nothing', () => {
+    for (const covers of [undefined, null, [], 'all', [{ rule: 'NO_OPEN_BLOCKERS' }], [null]]) {
+      assert.equal(evaluateGate(cleanInput({ issues: [A1], overrides: [ovr(covers)] })).verdict, 'BLOCK');
+    }
+  });
+  test('a raw WARN is never relabelled by an override on file', () => {
+    const r = evaluateGate(cleanInput({ docs: [{ id: 'd', title: 'rb', lastUpdated: daysAgo(45) }], overrides: [ovr(COVER_A1)] }));
+    assert.equal(r.verdict, 'WARN');
+    assert.equal(r.verdictLabel, 'WARN');
+    assert.equal(r.override, null);
+  });
+  test('coverageFor lists only blocking results, ids sorted', () => {
+    const r = evaluateGate(cleanInput({ issues: [A2, A1], docs: [{ id: 'd', title: 'rb', lastUpdated: daysAgo(45) }] }));
+    assert.deepEqual(coverageFor(r.rules), [{ rule: 'NO_OPEN_BLOCKERS', code: 'OPEN_BLOCKERS', ids: ['A-1', 'A-2'] }]);
+  });
+  test('overrideCovers is false when nothing is blocking', () => {
+    assert.equal(overrideCovers(ovr(COVER_A1), [{ rule: 'NO_OPEN_BLOCKERS', status: 'PASS', code: 'OK', evidence: [] }]), false);
+  });
+  test('every rule result carries a reason code', () => {
+    const r = evaluateGate(cleanInput({ issues: [A1], docs: [] }));
+    assert.deepEqual(r.rules.map((x) => x.code), ['OPEN_BLOCKERS', 'OK', 'NO_RUNBOOK', 'OK']);
   });
 });

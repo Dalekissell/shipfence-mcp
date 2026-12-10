@@ -2,8 +2,6 @@ import React, { useCallback, useEffect, useState } from 'react';
 import ForgeReconciler, {
   Box,
   DynamicTable,
-  Form,
-  FormFooter,
   Inline,
   Label,
   Link,
@@ -30,6 +28,15 @@ const RULE_NAMES = {
   RUNBOOK_FRESHNESS: 'Rollback runbook fresh',
   OVERRIDE_CHECK: 'Override check',
 };
+
+// The bridge rejects on network or platform errors; the panel shows those as a failed run.
+async function call(name, payload) {
+  try {
+    return await invoke(name, payload);
+  } catch {
+    return { ok: false, error: 'ShipFence could not reach the app. Try again.' };
+  }
+}
 
 function Banner({ gate }) {
   const b = BANNER[gate.verdict];
@@ -102,7 +109,7 @@ function OverrideForm({ onDone }) {
   const submit = async () => {
     setSaving(true);
     setError(null);
-    const res = await invoke('override', { approver, reason, expiresHours: Number(hours) });
+    const res = await call('override', { approver, reason, expiresHours: Number(hours) });
     setSaving(false);
     if (res.ok) onDone();
     else setError(res.error);
@@ -110,29 +117,32 @@ function OverrideForm({ onDone }) {
 
   return (
     <Box padding="space.100" backgroundColor="color.background.neutral">
-      <Form onSubmit={submit}>
-        <Stack space="space.100">
-          <Text weight="bold">Log audited override</Text>
-          {error && <SectionMessage appearance="error"><Text>{error}</Text></SectionMessage>}
-          <Inline space="space.100" shouldWrap>
-            <Stack>
-              <Label labelFor="sf-approver">Approver</Label>
-              <Textfield id="sf-approver" value={approver} onChange={(e) => setApprover(e.target.value)} />
-            </Stack>
-            <Stack>
-              <Label labelFor="sf-hours">Expires in hours</Label>
-              <Textfield id="sf-hours" type="number" value={hours} onChange={(e) => setHours(e.target.value)} />
-            </Stack>
-          </Inline>
-          <Label labelFor="sf-reason">Reason (10+ characters)</Label>
-          <TextArea id="sf-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
-          <FormFooter align="start">
-            <LoadingButton appearance="warning" type="submit" isLoading={saving}>
-              Record override
-            </LoadingButton>
-          </FormFooter>
-        </Stack>
-      </Form>
+      <Stack space="space.100">
+        <Text weight="bold">Log audited override</Text>
+        <Text>Covers only the failures shown above. Any new failure blocks the gate again.</Text>
+        {error && (
+          <SectionMessage appearance="error">
+            <Text>{error}</Text>
+          </SectionMessage>
+        )}
+        <Inline space="space.100" shouldWrap>
+          <Stack>
+            <Label labelFor="sf-approver">Approver</Label>
+            <Textfield id="sf-approver" value={approver} onChange={(e) => setApprover(e.target.value)} />
+          </Stack>
+          <Stack>
+            <Label labelFor="sf-hours">Expires in hours</Label>
+            <Textfield id="sf-hours" type="number" value={hours} onChange={(e) => setHours(e.target.value)} />
+          </Stack>
+        </Inline>
+        <Label labelFor="sf-reason">Reason (10 or more characters)</Label>
+        <TextArea id="sf-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
+        <Inline>
+          <LoadingButton appearance="warning" onClick={submit} isLoading={saving}>
+            Record override
+          </LoadingButton>
+        </Inline>
+      </Stack>
     </Box>
   );
 }
@@ -145,7 +155,7 @@ function App() {
   const run = useCallback(async () => {
     setRunning(true);
     setError(null);
-    const res = await invoke('evaluate');
+    const res = await call('evaluate');
     setRunning(false);
     if (res.ok) setGate(res.data);
     else setError(res.error);

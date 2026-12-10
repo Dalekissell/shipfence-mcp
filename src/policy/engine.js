@@ -15,6 +15,17 @@ export const RULES = Object.freeze({
 
 export const STATUS = Object.freeze({ PASS: 'PASS', WARN: 'WARN', BLOCK: 'BLOCK' });
 
+// Why a rule blocked or warned. Overrides are bound to these (see overrideCovers).
+export const CODE = Object.freeze({
+  OK: 'OK',
+  SOURCE_UNAVAILABLE: 'SOURCE_UNAVAILABLE',
+  OPEN_BLOCKERS: 'OPEN_BLOCKERS',
+  ACTIVE_P1: 'ACTIVE_P1',
+  ACTIVE_P2: 'ACTIVE_P2',
+  NO_RUNBOOK: 'NO_RUNBOOK',
+  STALE_RUNBOOK: 'STALE_RUNBOOK',
+});
+
 // Score penalties per rule outcome. Fixed table so the score is reproducible.
 export const PENALTY = Object.freeze({ BLOCK: 40, WARN: 15, PASS: 0 });
 
@@ -39,6 +50,7 @@ function failedSourceResult(rule, name, sources, policy) {
   return {
     rule,
     status: policy.failClosed ? STATUS.BLOCK : STATUS.WARN,
+    code: CODE.SOURCE_UNAVAILABLE,
     message: `Could not verify: ${name} lookup failed (${error}).`,
     evidence: [],
   };
@@ -74,15 +86,16 @@ export function evaluateBlockers(issues, policy, sources = {}) {
   const open = (issues || [])
     .filter((i) => !isDone(i) && isBlockerIssue(i, policy))
     .sort((a, b) => String(a.key).localeCompare(String(b.key)));
-  const evidence = open.map((i) => ({ label: `${i.key}: ${i.summary ?? ''}`.trim(), url: i.url ?? null }));
+  const evidence = open.map((i) => ({ id: String(i.key), safeLabel: String(i.key), label: `${i.key}: ${i.summary ?? ''}`.trim(), url: i.url ?? null }));
 
   if (open.length === 0) {
-    return { rule, status: STATUS.PASS, message: 'No open blocker or security-critical issues.', evidence };
+    return { rule, status: STATUS.PASS, code: CODE.OK, message: 'No open blocker or security-critical issues.', evidence };
   }
   if (open.length > policy.maxOpenBlockers) {
     return {
       rule,
       status: STATUS.BLOCK,
+      code: CODE.OPEN_BLOCKERS,
       message: `${open.length} open blocker issue(s); policy allows ${policy.maxOpenBlockers}.`,
       evidence,
     };
@@ -90,6 +103,7 @@ export function evaluateBlockers(issues, policy, sources = {}) {
   return {
     rule,
     status: STATUS.WARN,
+    code: CODE.OPEN_BLOCKERS,
     message: `${open.length} open blocker issue(s), within the allowance of ${policy.maxOpenBlockers}.`,
     evidence,
   };
@@ -117,18 +131,18 @@ export function evaluateIncidents(incidents, policy, serviceName, sources = {}) 
   const p1 = active.filter((i) => i.severity === 'P1');
   const p2 = active.filter((i) => i.severity === 'P2');
   const scope = serviceName ? ` for service "${serviceName}"` : '';
-  const ev = (list) => list.map((i) => ({ label: `${i.key} [${i.severity}]: ${i.summary ?? ''}`.trim(), url: i.url ?? null }));
+  const ev = (list) => list.map((i) => ({ id: String(i.key), safeLabel: `${i.key} [${i.severity}]`, label: `${i.key} [${i.severity}]: ${i.summary ?? ''}`.trim(), url: i.url ?? null }));
 
   if (p1.length > 0 && policy.blockOnActiveP1) {
-    return { rule, status: STATUS.BLOCK, message: `${p1.length} active P1 incident(s)${scope}.`, evidence: ev([...p1, ...p2]) };
+    return { rule, status: STATUS.BLOCK, code: CODE.ACTIVE_P1, message: `${p1.length} active P1 incident(s)${scope}.`, evidence: ev([...p1, ...p2]) };
   }
   if (p1.length > 0) {
-    return { rule, status: STATUS.WARN, message: `${p1.length} active P1 incident(s)${scope} (blocking disabled by policy).`, evidence: ev([...p1, ...p2]) };
+    return { rule, status: STATUS.WARN, code: CODE.ACTIVE_P1, message: `${p1.length} active P1 incident(s)${scope} (blocking disabled by policy).`, evidence: ev([...p1, ...p2]) };
   }
   if (p2.length > 0 && policy.warnOnActiveP2) {
-    return { rule, status: STATUS.WARN, message: `${p2.length} active P2 incident(s)${scope}.`, evidence: ev(p2) };
+    return { rule, status: STATUS.WARN, code: CODE.ACTIVE_P2, message: `${p2.length} active P2 incident(s)${scope}.`, evidence: ev(p2) };
   }
-  return { rule, status: STATUS.PASS, message: `No active P1/P2 incidents${scope}.`, evidence: [] };
+  return { rule, status: STATUS.PASS, code: CODE.OK, message: `No active P1/P2 incidents${scope}.`, evidence: [] };
 }
 
 // ---------------------------------------------------------------------------
@@ -150,23 +164,24 @@ export function evaluateRunbook(docs, policy, now, sources = {}) {
 
   if (list.length === 0) {
     return policy.requireRollbackRunbook
-      ? { rule, status: STATUS.BLOCK, message: 'No rollback runbook found in Confluence.', evidence: [] }
-      : { rule, status: STATUS.PASS, message: 'No runbook found; not required by policy.', evidence: [] };
+      ? { rule, status: STATUS.BLOCK, code: CODE.NO_RUNBOOK, message: 'No rollback runbook found in Confluence.', evidence: [] }
+      : { rule, status: STATUS.PASS, code: CODE.OK, message: 'No runbook found; not required by policy.', evidence: [] };
   }
 
   const freshest = list[0];
   const age = Number.isFinite(freshest.ageDays) ? `${freshest.ageDays} day(s) old` : 'last-updated date unknown';
-  const evidence = [{ label: `${freshest.title} (${age})`, url: freshest.url ?? null }];
+  const evidence = [{ id: String(freshest.id ?? freshest.title), safeLabel: `Runbook page (${age})`, label: `${freshest.title} (${age})`, url: freshest.url ?? null }];
 
   if (freshest.ageDays > policy.maxStaleDocDays) {
     return {
       rule,
       status: STATUS.WARN,
+      code: CODE.STALE_RUNBOOK,
       message: `Freshest runbook is stale: ${age}, limit ${policy.maxStaleDocDays} days.`,
       evidence,
     };
   }
-  return { rule, status: STATUS.PASS, message: `Runbook found, ${age}.`, evidence };
+  return { rule, status: STATUS.PASS, code: CODE.OK, message: `Runbook found, ${age}.`, evidence };
 }
 
 // ---------------------------------------------------------------------------
@@ -184,9 +199,39 @@ export function isOverrideValid(override, target, now) {
   return created <= t && t < expires && created < expires;
 }
 
-/** The valid override that runs longest, or null. Ties break on id for determinism. */
-export function findActiveOverride(overrides, target, now) {
-  const valid = (overrides || []).filter((o) => isOverrideValid(o, target, now));
+/**
+ * What an override is allowed to excuse: the blocking results at the moment it was approved.
+ * Stored on the override as `covers: [{ rule, code, ids }]`.
+ */
+export function coverageFor(ruleResults) {
+  return (ruleResults || [])
+    .filter((r) => r.status === STATUS.BLOCK)
+    .map((r) => ({ rule: r.rule, code: r.code, ids: r.evidence.map((e) => e.id).sort() }));
+}
+
+/**
+ * True when every current blocking result was already blocking, for the same reason and
+ * with no new evidence, when the override was approved. An override for one open bug never
+ * excuses a second bug, a new incident, or a different kind of failure.
+ */
+export function overrideCovers(override, ruleResults) {
+  const covers = Array.isArray(override?.covers) ? override.covers : [];
+  const blocking = (ruleResults || []).filter((r) => r.status === STATUS.BLOCK);
+  if (blocking.length === 0) return false;
+  return blocking.every((r) => {
+    const c = covers.find((x) => x && x.rule === r.rule && x.code === r.code);
+    if (!c) return false;
+    const allowed = new Set(Array.isArray(c.ids) ? c.ids : []);
+    return r.evidence.every((e) => allowed.has(e.id));
+  });
+}
+
+/**
+ * The valid override that covers the current failures and runs longest, or null.
+ * Ties break on id for determinism.
+ */
+export function findActiveOverride(overrides, target, now, ruleResults) {
+  const valid = (overrides || []).filter((o) => isOverrideValid(o, target, now) && overrideCovers(o, ruleResults));
   valid.sort((a, b) => toTime(b.expiresAt) - toTime(a.expiresAt) || String(a.id).localeCompare(String(b.id)));
   return valid[0] || null;
 }
@@ -210,7 +255,7 @@ export function scoreFor(results) {
  * @param {Array}  [input.issues]    [{key, summary, priority, labels, statusCategory, url}]
  * @param {Array}  [input.incidents] [{key, summary, severity|priority|labels, services, statusCategory, url}]
  * @param {Array}  [input.docs]      [{id, title, lastUpdated, url}]
- * @param {Array}  [input.overrides] [{id, target, approver, reason, createdAt, expiresAt}]
+ * @param {Array}  [input.overrides] [{id, target, approver, reason, createdAt, expiresAt, covers}]
  * @param {object} [input.sources]   {jira|incidents|confluence: {ok, error}}
  */
 export function evaluateGate(input) {
@@ -229,25 +274,25 @@ export function evaluateGate(input) {
   const warned = ruleResults.some((r) => r.status === STATUS.WARN);
   const rawVerdict = blocked ? STATUS.BLOCK : warned ? STATUS.WARN : STATUS.PASS;
 
-  const active = policy.allowOverrides ? findActiveOverride(overrides, target, now) : null;
-  const overridden = Boolean(active) && rawVerdict !== STATUS.PASS;
+  // Rule 4. An override only applies to a blocked gate, and only to the failures it was
+  // approved for. A raw WARN stays WARN: nothing needs excusing.
+  const onFile = policy.allowOverrides ? (overrides || []).filter((o) => isOverrideValid(o, target, now)) : [];
+  const active = blocked ? findActiveOverride(onFile, target, now, ruleResults) : null;
+  const overridden = Boolean(active);
 
-  let overrideResult;
+  let overrideMessage;
   if (overridden) {
-    overrideResult = {
-      rule: RULES.OVERRIDE_CHECK,
-      status: STATUS.PASS,
-      message: `Audited override by ${active.approver} until ${new Date(toTime(active.expiresAt)).toISOString()}: ${active.reason}`,
-      evidence: [],
-    };
+    overrideMessage = `Audited override by ${active.approver} until ${new Date(toTime(active.expiresAt)).toISOString()}: ${active.reason}`;
+  } else if (!policy.allowOverrides) {
+    overrideMessage = 'Overrides disabled by policy.';
+  } else if (onFile.length > 0 && blocked) {
+    overrideMessage = 'An override is on file but does not cover the current failures. A new override is needed.';
+  } else if (onFile.length > 0) {
+    overrideMessage = 'Valid override on file, not needed.';
   } else {
-    const why = !policy.allowOverrides
-      ? 'Overrides disabled by policy.'
-      : active
-        ? 'Valid override on file, not needed.'
-        : 'No active override.';
-    overrideResult = { rule: RULES.OVERRIDE_CHECK, status: STATUS.PASS, message: why, evidence: [] };
+    overrideMessage = 'No active override.';
   }
+  const overrideResult = { rule: RULES.OVERRIDE_CHECK, status: STATUS.PASS, code: CODE.OK, message: overrideMessage, evidence: [] };
 
   const rules = [...ruleResults, overrideResult];
   const failedRules = ruleResults
@@ -295,7 +340,7 @@ export function evaluateGate(input) {
 // Override requests
 // ---------------------------------------------------------------------------
 /** Validate an override request and build the record to store. Throws on bad input. */
-export function buildOverride({ target, approver, reason, expiresHours, now, id }, policyInput) {
+export function buildOverride({ target, approver, reason, expiresHours, now, id, covers }, policyInput) {
   const { policy } = normalizePolicy(policyInput);
   const errors = [];
   if (!policy.allowOverrides) errors.push('overrides are disabled by policy');
@@ -308,6 +353,7 @@ export function buildOverride({ target, approver, reason, expiresHours, now, id 
   }
   const t = toTime(now);
   if (Number.isNaN(t)) errors.push('now must be a valid date');
+  if (!Array.isArray(covers) || covers.length === 0) errors.push('the gate is not blocked, so there is nothing to override');
   if (errors.length) {
     const err = new Error(`Invalid override: ${errors.join('; ')}.`);
     err.code = 'INVALID_OVERRIDE';
@@ -321,6 +367,7 @@ export function buildOverride({ target, approver, reason, expiresHours, now, id 
     reason: reason.trim().slice(0, 1000),
     createdAt: new Date(t).toISOString(),
     expiresAt: new Date(t + hours * 60 * 60 * 1000).toISOString(),
+    covers: covers.map((c) => ({ rule: String(c.rule), code: String(c.code), ids: [...(c.ids || [])].map(String).sort() })),
   };
 }
 

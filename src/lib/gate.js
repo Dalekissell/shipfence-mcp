@@ -1,12 +1,19 @@
 // Shared gate runner used by the Jira panel resolver and the MCP actions.
 
 import { randomUUID } from 'node:crypto';
-import { evaluateGate, buildOverride } from '../policy/engine.js';
+import { evaluateGate, buildOverride, coverageFor } from '../policy/engine.js';
 import { normalizePolicy } from '../policy/defaults.js';
-import { parseGateInput, gateTarget, InputError } from '../policy/inputs.js';
+import { parseGateInput, gateTarget } from '../policy/inputs.js';
 import { overrideAuditAdf } from '../policy/audit.js';
 import { loadStoredPolicy, loadOverrides, saveOverride } from './store.js';
-import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks, issueExists, postIssueComment } from './sources.js';
+import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks, postIssueComment } from './sources.js';
+
+export class ForbiddenError extends Error {
+  constructor(message) {
+    super(message);
+    this.code = 'FORBIDDEN';
+  }
+}
 
 export async function runGate(rawInput, { requester, now = new Date() }) {
   let scope = parseGateInput(rawInput);
@@ -51,18 +58,27 @@ export async function runGate(rawInput, { requester, now = new Date() }) {
     },
   });
 
-  if (blockers.truncated) result.warnings.push({ rule: 'COVERAGE', message: 'Blocker search capped at 100 open issues; narrow with releaseTag.' });
-  if (incidents.truncated) result.warnings.push({ rule: 'COVERAGE', message: 'Incident search capped at 100; set incidentProjectKeys in policy.' });
+  if (incidents.note) result.warnings.push({ rule: 'COVERAGE', message: incidents.note });
   return { ...result, scope };
 }
 
 /**
- * Record an audited override. The Jira comment is posted first: if storing then fails,
- * the gate stays closed (fail safe) rather than an override existing with no audit trail.
+ * Record an audited override on an issue.
+ *
+ * `canEdit(issueKey)` is required: both entry points must prove the person has Edit Issues
+ * on the issue. The override is bound to the failures blocking the gate right now, so it
+ * cannot be recorded on a gate that is not blocked and never excuses a later, new failure.
+ *
+ * The Jira comment is posted before the record is stored. If storing fails, the gate stays
+ * closed (fail safe) rather than an override existing with no audit trail.
  */
-export async function recordOverride(rawInput, { requester, now = new Date(), recordedBy = null }) {
+export async function recordOverride(rawInput, { requester, canEdit, now = new Date(), recordedBy = null }) {
   const scope = parseGateInput({ issueKey: rawInput.issueKey });
-  const storedPolicy = await loadStoredPolicy();
+  if (!scope.issueKey) throw new ForbiddenError('Overrides are recorded on a Jira issue. Give an issue key.');
+  if (typeof canEdit !== 'function' || !(await canEdit(scope.issueKey))) {
+    throw new ForbiddenError(`You need the Edit Issues permission on ${scope.issueKey} to record an override.`);
+  }
+  const gate = await runGate({ issueKey: scope.issueKey }, { requester, now });
   const override = buildOverride(
     {
       target: scope.issueKey,
@@ -71,18 +87,10 @@ export async function recordOverride(rawInput, { requester, now = new Date(), re
       expiresHours: rawInput.expiresHours,
       now,
       id: randomUUID(),
+      covers: coverageFor(gate.rules),
     },
-    storedPolicy,
+    gate.policy,
   );
-  if (!(await issueExists(requester, scope.issueKey))) {
-    throw new InputError(`Issue ${scope.issueKey} was not found or is not visible.`);
-  }
-  let gate = null;
-  try {
-    gate = await runGate({ issueKey: scope.issueKey, serviceName: rawInput.serviceName }, { requester, now });
-  } catch {
-    gate = null; // the audit comment is still written without the snapshot
-  }
   await postIssueComment(requester, scope.issueKey, overrideAuditAdf(override, { recordedBy, gate }));
   await saveOverride({ ...override, recordedBy });
   return override;

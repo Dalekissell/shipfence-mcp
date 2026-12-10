@@ -45,14 +45,26 @@ describe('query builders', () => {
   test('quote escapes quotes and backslashes', () => {
     assert.equal(quote('a"b\\c'), '"a\\"b\\\\c"');
   });
-  test('blocker JQL scopes by project, release and linked issues', () => {
+  test('blocker JQL scopes by project and release', () => {
     assert.equal(blockerJql({ projectKey: 'SHIP' }), 'project = "SHIP" AND statusCategory != Done ORDER BY priority DESC, key ASC');
-    assert.match(blockerJql({ projectKey: 'SHIP', releaseTag: 'v2' }), /fixVersion = "v2"/);
-    assert.match(blockerJql({ projectKey: 'SHIP', issueKey: 'SHIP-1' }), /linkedIssues\("SHIP-1"\)/);
+    assert.equal(
+      blockerJql({ projectKey: 'SHIP', releaseTag: 'v2' }),
+      'project = "SHIP" AND fixVersion = "v2" AND statusCategory != Done ORDER BY priority DESC, key ASC',
+    );
   });
-  test('incident JQL filters to valid project keys only', () => {
-    assert.equal(incidentJql({ incidentProjectKeys: ['OPS', 'bad key'] }), 'project in ("OPS") AND issuetype = Incident AND statusCategory != Done ORDER BY priority DESC, key ASC');
-    assert.doesNotMatch(incidentJql(), /project in/);
+  test('linked issues count whatever their project or fix version', () => {
+    assert.equal(
+      blockerJql({ projectKey: 'SHIP', issueKey: 'SHIP-1', releaseTag: 'v2' }),
+      '((project = "SHIP" AND fixVersion = "v2") OR issue in linkedIssues("SHIP-1")) AND statusCategory != Done ORDER BY priority DESC, key ASC',
+    );
+  });
+  test('incident JQL uses numeric type ids and valid project keys only', () => {
+    assert.equal(
+      incidentJql({ incidentProjectKeys: ['OPS', 'bad key'], issueTypeIds: ['10005', 10006, '1 OR 1=1'] }),
+      'project in ("OPS") AND issuetype in (10005, 10006) AND statusCategory != Done ORDER BY priority DESC, key ASC',
+    );
+    assert.doesNotMatch(incidentJql({ issueTypeIds: ['1'] }), /project in/);
+    assert.throws(() => incidentJql({ issueTypeIds: ['abc'] }), /issue type id/);
   });
   test('runbook CQL includes the service when given', () => {
     assert.match(runbookCql({ serviceName: 'Payments API' }), /title ~ "Payments API" OR label = "payments-api"/);
