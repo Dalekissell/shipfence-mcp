@@ -376,6 +376,7 @@ function FreezeTab({ windows, unreadable, onSaved }) {
             </Text>
             <Text>
               Clear them to stop the block, then add the windows you need again. Clearing is recorded in the change history.
+              If the value comes from the SHIPFENCE_POLICY variable, correct the variable instead.
             </Text>
           </Stack>
         </SectionMessage>
@@ -640,7 +641,8 @@ function App() {
             {windowsUnreadable && (
               <Text>
                 The stored change freezes cannot be read. Save policy does not change them. Clear them on the Change freezes
-                tab, or use Reset to defaults. Either is recorded.
+                tab, or use Reset to defaults. Either is recorded. If the value comes from the SHIPFENCE_POLICY variable,
+                correct the variable instead: clearing and resetting change only the stored policy.
               </Text>
             )}
             {blocking.includes('maxUnfinishedIssues') && (
