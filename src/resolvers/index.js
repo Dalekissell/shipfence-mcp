@@ -10,7 +10,7 @@ import { runGate, recordOverride, ForbiddenError } from '../lib/gate.js';
 import { loadHistory } from '../lib/history.js';
 import { parseGateInput } from '../policy/inputs.js';
 import { redactForCaller, evidenceIssueKeys } from '../policy/redact.js';
-import { viewerHasPermission, viewerVisibleKeys } from '../lib/sources.js';
+import { viewerHasPermission, viewerVisibleKeys, viewerSeesIssue } from '../lib/sources.js';
 
 const resolver = new Resolver();
 const KNOWN_CODES = new Set(['INVALID_INPUT', 'INVALID_OVERRIDE', 'FORBIDDEN']);
@@ -19,13 +19,13 @@ const VIA = 'panel';
 // The issue key and the account come from the Forge context, never from the browser payload.
 const issueKeyFrom = (context) => context?.extension?.issue?.key;
 
-const safe = (fn) => async (req) => {
+const safe = (fn, failed = 'ShipFence could not run the gate. Try again.') => async (req) => {
   try {
     return { ok: true, data: await fn(req) };
   } catch (e) {
     const known = KNOWN_CODES.has(e.code);
     if (!known) console.error('panel resolver failed', e.name);
-    return { ok: false, code: known ? e.code : 'ERROR', error: known ? e.message : 'ShipFence could not run the gate. Try again.' };
+    return { ok: false, code: known ? e.code : 'ERROR', error: known ? e.message : failed };
   }
 };
 
@@ -55,18 +55,21 @@ resolver.define(
 
 // The gate's state changes for this issue: times, verdicts, scores, rule statuses, evidence
 // ids and receipts. No summaries, titles, names or reasons are stored, so none are returned.
-// The viewer must be able to see the issue, asked as the viewer. If Jira cannot confirm
-// that, the answer is no.
+// Evidence is returned as ids (issue keys, page ids, window ids), as every verdict returns
+// them, and never as text.
+//
+// The viewer must be able to see the issue, asked as the viewer, before anything is read.
+// "Jira says no" is FORBIDDEN. "Jira did not answer" is a failure to load: nothing is
+// returned either way, and the screen can say which it was.
 resolver.define(
   'history',
   safe(async ({ context }) => {
     const { issueKey } = parseGateInput({ issueKey: issueKeyFrom(context) });
-    const visible = await viewerVisibleKeys(api.asUser(), [issueKey]);
-    if (!visible.has(issueKey)) {
+    if ((await viewerSeesIssue(api.asUser(), issueKey)) !== true) {
       throw new ForbiddenError('ShipFence shows gate history to people who can see this issue.');
     }
     return loadHistory(issueKey);
-  }),
+  }, 'History could not be loaded. Try again.'),
 );
 
 resolver.define(

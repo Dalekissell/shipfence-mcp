@@ -11,7 +11,12 @@ import { parseGateInput, gateTarget } from '../policy/inputs.js';
 import { overrideAuditAdf } from '../policy/audit.js';
 import { loadPolicyLayers, loadOverrides, saveOverride } from './store.js';
 import { recordRun, pinRun, safePolicyHash } from './history.js';
-import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks, postIssueComment } from './sources.js';
+import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks, fetchVersionNames, postIssueComment } from './sources.js';
+
+// Said on a run that gets no receipt by design. Plain, so an agent can repeat it.
+export const NO_RECEIPT_FOR_SCOPE =
+  'No receipt for this run. Receipts are kept for an issue, for a whole project, and for a release that exists in the project, when no service name is given.';
+export const NO_RECEIPT_RELEASE_UNCONFIRMED = 'No receipt for this run. ShipFence could not confirm that the release exists in the project.';
 
 export class ForbiddenError extends Error {
   constructor(message) {
@@ -77,18 +82,48 @@ async function resolveScope(rawInput, reader) {
 }
 
 /**
+ * Which runs get a history record and a receipt. Storage must not grow with what a caller
+ * types, so a record is kept only for a target that exists:
+ *   - an issue (its release and service come from the issue itself);
+ *   - a whole project, with no service name given;
+ *   - a release, with no service name given, whose fix version exists in the project.
+ * A made-up release tag or service name never writes anything. Every other run gets the
+ * same verdict with `receipt: null` and a note saying which runs get receipts.
+ *
+ * `projectVersions` is for a caller that has itself just read the project's fix version
+ * names from Jira as the app (the release board). It is a server-side argument only: no
+ * entry point passes caller input into it. Without it the names are read here, and if Jira
+ * cannot answer, the run is not recorded.
+ *
+ * Returns `{ record, note }`. Never throws.
+ */
+async function historyPlan(scope, { reader, projectVersions = null }) {
+  if (scope.issueKey) return { record: true, note: null };
+  if (scope.serviceName) return { record: false, note: NO_RECEIPT_FOR_SCOPE };
+  if (!scope.releaseTag) return { record: true, note: null };
+  const versions = Array.isArray(projectVersions) ? { ok: true, names: projectVersions } : await fetchVersionNames(reader, scope.projectKey);
+  if (!versions.ok) return { record: false, note: NO_RECEIPT_RELEASE_UNCONFIRMED };
+  // The exact name: a tag that differs only in case would be a second target for one release.
+  return versions.names.includes(scope.releaseTag) ? { record: true, note: null } : { record: false, note: NO_RECEIPT_FOR_SCOPE };
+}
+
+/**
  * Evaluate, then record the run if its state is new (lib/history.js).
  *
  * The engine result is complete before history is touched, and history only adds to it:
  * `receipt`, `stateSince`, `policyHash`, and a HISTORY warning when the run could not be
  * recorded. The verdict, score and rules are the same with history on, off or failing.
  *
- * `record: false` skips history: no read, no write, no receipt and no warning.
+ * `record: false` skips history: no read, no write and no receipt. `unrecordedNote` is then
+ * added as a HISTORY warning when given, so the caller is told why there is no receipt.
  */
-export async function evaluateAndRecord(engineInput, { scope, via, record = true, notes = [] }) {
+export async function evaluateAndRecord(engineInput, { scope, via, record = true, notes = [], unrecordedNote = null }) {
   const result = evaluateGate(engineInput);
   result.warnings.push(...notes);
-  if (!record) return { ...result, scope, receipt: null, stateSince: null, policyHash: safePolicyHash(result.policy) };
+  if (!record) {
+    if (unrecordedNote) result.warnings.push({ rule: 'HISTORY', message: unrecordedNote });
+    return { ...result, scope, receipt: null, stateSince: null, policyHash: safePolicyHash(result.policy) };
+  }
 
   const history = await recordRun({ result, scope, input: engineInput, via });
   if (history.warning) result.warnings.push({ rule: 'HISTORY', message: history.warning });
@@ -107,8 +142,11 @@ export async function evaluateAndRecord(engineInput, { scope, via, record = true
  * A run with `excludeIssueKey` is never recorded. It answers a different question about the
  * same target, so writing it to that target's history would show the panel an answer to a
  * question the panel did not ask, and the two would overwrite each other's "current state".
+ *
+ * Other runs are recorded only for a target that exists (see historyPlan). `projectVersions`
+ * is passed on to it.
  */
-export async function runGate(rawInput, { reader, now = new Date(), excludeIssueKey = null, via = null }) {
+export async function runGate(rawInput, { reader, now = new Date(), excludeIssueKey = null, via = null, projectVersions = null }) {
   const { scope, notes, release } = await resolveScope(rawInput, reader);
   const target = gateTarget(scope);
   const { raw: storedPolicy, variableUnreadable, storageUnreadable } = await loadPolicyLayers();
@@ -128,11 +166,13 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
   const { policy } = normalizePolicy(storedPolicy);
 
   const baseUrl = await jiraBaseUrl(reader);
-  const [blockers, incidents, runbooks, overrides] = await Promise.all([
+  const [blockers, incidents, runbooks, overrides, plan] = await Promise.all([
     fetchBlockers(reader, scope, baseUrl),
     policy.checkIncidents ? fetchIncidents(reader, policy, baseUrl) : { ok: true, items: [] },
     fetchRunbooks(reader, scope),
     loadOverrides(target, now),
+    // A validator run is never recorded, so nothing is asked of Jira for it here.
+    excludeIssueKey ? { record: false, note: null } : historyPlan(scope, { reader, projectVersions }),
   ]);
 
   const notSelf = (items) => (excludeIssueKey ? items.filter((i) => i.key !== excludeIssueKey) : items);
@@ -154,7 +194,7 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
       release: release.unreadable ? { ok: false, error: 'the fix version name has no usable characters' } : { ok: true },
     },
   };
-  return evaluateAndRecord(engineInput, { scope, via, record: !excludeIssueKey, notes });
+  return evaluateAndRecord(engineInput, { scope, via, record: !excludeIssueKey && plan.record, notes, unrecordedNote: plan.note });
 }
 
 /**

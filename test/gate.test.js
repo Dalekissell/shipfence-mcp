@@ -86,6 +86,10 @@ function fakeRequester(as) {
       if (site.explodeSearch && path === '/rest/api/3/search/jql') throw new Error(site.explodeSearch);
       if (path === '/rest/api/3/serverInfo') return json(200, { baseUrl: 'https://demo.atlassian.net' });
       if (path === '/rest/api/3/issuetype') return json(200, site.issueTypes);
+      if (/^\/rest\/api\/3\/project\/[^/]+\/versions$/.test(path)) {
+        if (site.versionsDown) return json(500, {});
+        return json(200, site.versionsReply ?? site.versions.map((name, i) => ({ id: String(10000 + i), name })));
+      }
       if (path === '/rest/api/3/search/jql') {
         const { jql, nextPageToken, maxResults } = JSON.parse(init.body);
         if (/^(project in .* AND )?issuetype in/.test(jql)) {
@@ -100,6 +104,7 @@ function fakeRequester(as) {
       }
       if (path === '/rest/api/3/issue/bulkfetch') {
         if (site.bulkfetchDown) return json(500, {});
+        if (site.bulkfetchReply) return json(200, site.bulkfetchReply);
         const { issueIdsOrKeys } = JSON.parse(init.body);
         return json(200, { issues: issueIdsOrKeys.filter((k) => !site.hiddenFromViewer.includes(k)).map((key) => ({ key })) });
       }
@@ -180,6 +185,7 @@ beforeEach(() => {
     incidents: [],
     issueTypes: [{ id: '10001', name: 'Task' }, { id: '10005', name: '[System] Incident' }, { id: '10009', name: '[System] Post-incident review' }],
     pages: [page('Payments rollback runbook', daysAgo(2))],
+    versions: ['v2.4.0'],
     gated: { 'SHIP-1': { labels: ['service:payments'], components: [], fixVersions: [{ name: 'v2.4.0' }] } },
     grants: {
       BROWSE_PROJECTS: { SHIP: ['acc-dev', 'acc-admin', 'acc-sec'], OPS: ['acc-admin'] },
@@ -1676,8 +1682,8 @@ describe('the override audit comment cites the receipt', () => {
     const blocked = (await invokePanel('evaluate')).data;
     assert.equal(runsStored()[0].pinned, false);
     assert.equal((await invokePanel('override', OVERRIDE)).ok, true);
-    assert.ok(commentText().includes(`${blocked.receipt} (fingerprint of that run, verifiable in ShipFence)`));
-    assert.doesNotMatch(commentText(), /cryptographic|proof/i);
+    assert.ok(commentText().includes(`${blocked.receipt} (fingerprint of the stored gate record)`));
+    assert.doesNotMatch(commentText(), /cryptographic|proof|verifiable/i);
     const cited = runsStored().find((x) => x.fingerprint === blocked.receipt);
     assert.equal(cited.pinned, true);
     assert.equal(cited.verdict, 'BLOCK');
@@ -1706,7 +1712,7 @@ describe('the override audit comment cites the receipt', () => {
     historyFaults.read = false;
     assert.equal(res.ok, true);
     assert.ok(commentText().includes('none kept for this run'));
-    assert.doesNotMatch(commentText(), /verifiable in ShipFence/);
+    assert.doesNotMatch(commentText(), /fingerprint of the stored gate record/);
     assert.equal(overridesStored().length, 1);
     assert.equal((await invokePanel('evaluate')).data.verdictLabel, 'PASS (OVERRIDDEN)');
   });
@@ -1802,13 +1808,22 @@ describe('panel history resolver', () => {
     assert.deepEqual(JSON.parse(calls[0].init.body).issueIdsOrKeys, ['SHIP-1']);
   });
 
-  test('if Jira cannot confirm the viewer can see the issue, the answer is no', async () => {
+  test('if Jira does not answer the visibility question, nothing is returned, and it is a failure to load, not a refusal', async () => {
     await invokePanel('evaluate');
+    calls.length = 0;
     site.bulkfetchDown = true;
+    historyFaults.read = true; // a storage read would throw: the check must stop it first
+    const errors = mock.method(console, 'error', () => {});
     const res = await invokePanel('history');
-    assert.equal(res.ok, false);
-    assert.equal(res.code, 'FORBIDDEN');
-    assert.equal(res.data, undefined);
+    errors.mock.restore();
+    assert.deepEqual(res, { ok: false, code: 'ERROR', error: 'History could not be loaded. Try again.' });
+    assert.deepEqual(calls.map((c) => [c.as, c.path]), [['user', '/rest/api/3/issue/bulkfetch']]);
+    // A reply that is not a list of issues is not a yes either.
+    site.bulkfetchDown = false;
+    site.bulkfetchReply = { errors: ['x'] };
+    const odd = mock.method(console, 'error', () => {});
+    assert.equal((await invokePanel('history')).code, 'ERROR');
+    odd.mock.restore();
   });
 
   test('the issue comes from the Forge context; a key in the payload is ignored', async () => {
@@ -1832,7 +1847,7 @@ describe('panel history resolver', () => {
     const errors = mock.method(console, 'error', () => {});
     const res = await invokePanel('history');
     errors.mock.restore();
-    assert.deepEqual(res, { ok: false, code: 'ERROR', error: 'ShipFence could not run the gate. Try again.' });
+    assert.deepEqual(res, { ok: false, code: 'ERROR', error: 'History could not be loaded. Try again.' });
   });
 });
 
@@ -2035,5 +2050,187 @@ describe('an override the engine refuses, as the panel sees it', () => {
     assert.equal(overridesStored().length, 1);
     assert.deepEqual(runsStored().filter((x) => x.pinned).map((x) => x.fingerprint), [blocked.receipt]);
     assert.deepEqual((await invokePanel('evaluate')).data.viewer, { canOverride: false });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Which runs get a receipt: only targets that exist
+// ---------------------------------------------------------------------------
+describe('history is kept only for targets that exist', () => {
+  const NOTE = 'No receipt for this run. Receipts are kept for an issue, for a whole project, and for a release that exists in the project, when no service name is given.';
+  const UNCONFIRMED = 'No receipt for this run. ShipFence could not confirm that the release exists in the project.';
+  const historyKeys = () => [...store.keys()].filter((k) => k.startsWith('gate-'));
+  const versionCalls = () => calls.filter((c) => /\/project\/[^/]+\/versions$/.test(c.path));
+
+  test('many made-up release tags write nothing, and each run still gets its verdict', async () => {
+    site.issues = [SECURITY_BUG];
+    for (let n = 0; n < 60; n += 1) {
+      const r = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: `made-up-${n}` }, DEV);
+      assert.equal(r.verdict, 'BLOCK', String(n));
+      assert.equal(r.score, 60);
+      assert.equal(r.receipt, null);
+      assert.equal(r.stateSince, null);
+      assert.match(r.policyHash, FP);
+      assert.deepEqual(historyWarnings(r), [{ rule: 'HISTORY', message: NOTE }]);
+    }
+    assert.deepEqual(historyKeys(), []);
+    assert.equal(store.size, 0);
+  });
+
+  test('many made-up service names write nothing, for a project and for a release that exists', async () => {
+    for (let n = 0; n < 60; n += 1) {
+      const forProject = await evaluateReleaseGate({ projectKey: 'SHIP', serviceName: `svc-${n}` }, DEV);
+      const forRelease = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: 'v2.4.0', serviceName: `svc-${n}` }, DEV);
+      for (const r of [forProject, forRelease]) {
+        assert.ok(['PASS', 'WARN', 'BLOCK'].includes(r.verdict));
+        assert.equal(r.receipt, null);
+        assert.deepEqual(historyWarnings(r), [{ rule: 'HISTORY', message: NOTE }]);
+      }
+    }
+    assert.deepEqual(historyKeys(), []);
+    // A service name settles it without asking Jira anything more.
+    assert.equal(versionCalls().length, 0);
+  });
+
+  test('a tag that differs from a real version only in case or spacing is not that version', async () => {
+    for (const tag of ['V2.4.0', 'v2.4.0 ', ' v2.4.0', 'v2.4', 'v2.4.0+a', 'v2.4.0/a']) {
+      const r = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: tag }, DEV);
+      // Surrounding spaces are trimmed on the way in, so those two are the real version.
+      const real = tag.trim() === 'v2.4.0';
+      assert.equal(r.receipt === null, !real, JSON.stringify(tag));
+    }
+    assert.deepEqual(runsStored().map((x) => x.target), ['release:SHIP:v2.4.0']);
+  });
+
+  test('what does get a receipt: an issue, a whole project, and a release that exists', async () => {
+    const forIssue = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    const forProject = await evaluateReleaseGate({ projectKey: 'SHIP' }, DEV);
+    const forRelease = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: 'v2.4.0' }, DEV);
+    for (const r of [forIssue, forProject, forRelease]) {
+      assert.match(r.receipt, FP);
+      assert.deepEqual(historyWarnings(r), []);
+    }
+    assert.deepEqual(runsStored().map((x) => x.target).sort(), ['SHIP-1', 'project:SHIP', 'release:SHIP:v2.4.0']);
+    // Jira is asked for the versions once, as the app, and only for the release gate.
+    assert.deepEqual(versionCalls().map((c) => [c.as, c.path]), [['app', '/rest/api/3/project/SHIP/versions']]);
+  });
+
+  test('an issue keeps its one history whatever service or release a caller adds: the issue\'s own values are used', async () => {
+    const plain = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    for (let n = 0; n < 20; n += 1) {
+      const r = await evaluateReleaseGate({ issueKey: 'SHIP-1', serviceName: `svc-${n}`, releaseTag: `tag-${n}` }, DEV);
+      assert.equal(r.receipt, plain.receipt);
+    }
+    assert.equal(runsStored().length, 1);
+    assert.equal(versionCalls().length, 0);
+  });
+
+  test('if Jira cannot list the versions, the run is not recorded and says so; the verdict is unchanged', async () => {
+    site.issues = [SECURITY_BUG];
+    const recorded = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: 'v2.4.0' }, DEV);
+    for (const arrange of [() => { site.versionsDown = true; }, () => { site.versionsDown = false; site.versionsReply = { values: [] }; }]) {
+      store.clear();
+      arrange();
+      const r = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: 'v2.4.0' }, DEV);
+      assert.equal(decided(r), decided(recorded));
+      assert.equal(r.receipt, null);
+      assert.deepEqual(historyWarnings(r), [{ rule: 'HISTORY', message: UNCONFIRMED }]);
+      assert.deepEqual(historyKeys(), []);
+    }
+  });
+
+  test('the verdict is the same whether or not the run is recorded', async () => {
+    site.issues = [SECURITY_BUG];
+    site.pages = [page('Payments rollback runbook', daysAgo(45))];
+    site.versions = ['v2.4.0', 'made-up'];
+    const recorded = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: 'made-up' }, DEV);
+    assert.match(recorded.receipt, FP);
+    store.clear();
+    site.versions = ['v2.4.0'];
+    const unrecorded = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: 'made-up' }, DEV);
+    assert.equal(unrecorded.receipt, null);
+    assert.equal(decided(unrecorded), decided(recorded));
+  });
+
+  test('nothing in the MCP input can say "this version exists"', async () => {
+    const claims = { projectVersions: ['made-up'], knownVersions: ['made-up'], record: true, versions: ['made-up'], via: 'board', unrecordedNote: null };
+    const r = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: 'made-up', ...claims }, DEV);
+    assert.equal(r.receipt, null);
+    assert.deepEqual(historyWarnings(r), [{ rule: 'HISTORY', message: NOTE }]);
+    assert.deepEqual(historyKeys(), []);
+    assert.equal(versionCalls().length, 1); // Jira was still asked
+  });
+
+  test('a server-side caller that has just read the versions passes them in, and Jira is not asked again', async () => {
+    const { runGate } = await import('../src/lib/gate.js');
+    const reader = fakeRequester('app');
+    const known = await runGate({ projectKey: 'SHIP', releaseTag: 'v9.9.9' }, { reader, via: 'board', projectVersions: ['v2.4.0', 'v9.9.9'] });
+    assert.match(known.receipt, FP);
+    assert.equal(runsStored()[0].via, 'board');
+    const unknown = await runGate({ projectKey: 'SHIP', releaseTag: 'v0.0.1' }, { reader, via: 'board', projectVersions: ['v2.4.0', 'v9.9.9'] });
+    assert.equal(unknown.receipt, null);
+    assert.deepEqual(historyWarnings(unknown), [{ rule: 'HISTORY', message: NOTE }]);
+    assert.equal(versionCalls().length, 0);
+    // Anything that is not a list is not an answer: Jira is asked.
+    await runGate({ projectKey: 'SHIP', releaseTag: 'v2.4.0' }, { reader, via: 'board', projectVersions: 'v2.4.0' });
+    assert.equal(versionCalls().length, 1);
+  });
+
+  test('the workflow validator asks nothing about versions and stays silent about receipts', async () => {
+    site.issues = [SECURITY_BUG];
+    const refused = await validateTransition({ issue: { id: '1', key: 'SHIP-1' } });
+    assert.equal(refused.result, false);
+    assert.doesNotMatch(refused.errorMessage, /receipt/i);
+    assert.equal(versionCalls().length, 0);
+    assert.deepEqual(historyKeys(), []);
+  });
+});
+
+describe('one history per issue, and a change of what was checked is shown', () => {
+  test('moving the issue to another service is a scope change in "what changed", not a mystery', async () => {
+    site.pages = [{ content: { id: '424242', type: 'page', title: 'Payments rollback runbook', _links: { webui: '/x' } }, lastModified: daysAgo(2) }];
+    site.incidents = [issue('OPS-3', { priority: { name: 'Highest' }, labels: ['service:payments'] })];
+    const before = (await invokePanel('evaluate')).data;
+    assert.equal(before.verdict, 'BLOCK');
+    site.gated['SHIP-1'] = { labels: ['service:search'], components: [], fixVersions: [{ name: 'v2.4.0' }] };
+    const after = (await invokePanel('evaluate')).data;
+    assert.equal(after.verdict, 'PASS');
+    assert.notEqual(after.receipt, before.receipt);
+
+    const h = (await invokePanel('history')).data;
+    assert.equal(h.runs.length, 2); // one stream for the issue
+    assert.deepEqual(h.changes.scope, { releaseTag: null, serviceName: { from: 'payments', to: 'search' } });
+    assert.deepEqual(h.changes.rules.find((r) => r.rule === 'NO_ACTIVE_INCIDENTS').removed, ['OPS-3']);
+    assert.deepEqual(runsStored().map((x) => x.target), ['SHIP-1', 'SHIP-1']);
+  });
+
+  test('moving the issue to another release is a scope change too', async () => {
+    await invokePanel('evaluate');
+    site.gated['SHIP-1'] = { labels: ['service:payments'], components: [], fixVersions: [{ name: 'v2.5.0' }] };
+    await invokePanel('evaluate');
+    const h = (await invokePanel('history')).data;
+    assert.deepEqual(h.changes.scope, { releaseTag: { from: 'v2.4.0', to: 'v2.5.0' }, serviceName: null });
+    assert.equal(h.changes.changed, true);
+  });
+});
+
+describe('what the history resolver returns about evidence', () => {
+  test('ids only: an issue the viewer cannot see is named by its key, as on every verdict, and never by its text', async () => {
+    site.pages = [{ content: { id: '424242', type: 'page', title: 'MARKER-TITLE rollback runbook', _links: { webui: '/x' } }, lastModified: daysAgo(2) }];
+    await invokePanel('evaluate');
+    site.issues = [issue('SHIP-7', { summary: 'MARKER-SUMMARY sql injection', labels: ['security-critical'] })];
+    site.hiddenFromViewer = ['SHIP-7'];
+    const shown = (await invokePanel('evaluate')).data;
+    // The verdict itself already gives this viewer the key and withholds the summary.
+    assert.equal(shown.rules[0].evidence[0].label, 'SHIP-7');
+    const res = await invokePanel('history');
+    assert.equal(res.ok, true);
+    const serialised = JSON.stringify(res);
+    assert.ok(serialised.includes('"SHIP-7"'));
+    assert.ok(serialised.includes('"424242"'));
+    assert.doesNotMatch(serialised, /MARKER-|"summary"|"title"|"label"|"safeLabel"|"url"|"evidence"|https?:|acc-/i);
+    // Each rule is exactly a rule id, a status, a reason code and a list of ids.
+    for (const run of res.data.runs) for (const rule of run.rules) assert.deepEqual(Object.keys(rule), ['rule', 'status', 'code', 'ids']);
+    assert.deepEqual(res.data.changes.rules[0], { rule: 'NO_OPEN_BLOCKERS', status: { from: 'PASS', to: 'BLOCK' }, code: { from: 'OK', to: 'OPEN_BLOCKERS' }, added: ['SHIP-7'], removed: [] });
   });
 });

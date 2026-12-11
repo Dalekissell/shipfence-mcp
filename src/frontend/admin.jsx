@@ -136,6 +136,7 @@ const toForm = (policy) => {
 
 const show = (v) => {
   if (v === null || v === undefined) return '(not set)';
+  if (typeof v === 'boolean') return v ? 'On' : 'Off';
   return Array.isArray(v) ? (v.length ? v.join(', ') : '(none)') : String(v);
 };
 
@@ -243,7 +244,9 @@ const editWindow = (w) => ({ id: w.id, name: w.name, fromDay: w.from.slice(0, 10
 function readWindow(draft) {
   const errors = {};
   const name = draft.name.trim();
-  if (!WINDOW_NAME.test(name)) {
+  if (name === '') {
+    errors.name = 'Enter a name.';
+  } else if (!WINDOW_NAME.test(name)) {
     errors.name = `Use letters, numbers, spaces, dots, dashes and underscores, up to ${LIMITS.freezeNameLength} characters, starting with a letter or number.`;
   }
   const instant = (day, time) => (DAY.test(day) && TIME.test(time) ? `${day}T${time}:00.000Z` : null);
@@ -695,6 +698,9 @@ function App() {
                   the release limit are not part of a preset.
                 </Text>
               </Stack>
+              <Heading size="small" as="h2">
+                Settings
+              </Heading>
               {SECTIONS.map((section) => (
                 <Box key={section.title} xcss={card}>
                   <Stack space="space.150">

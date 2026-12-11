@@ -31,7 +31,7 @@ export function overrideAuditAdf(override, { recordedBy, gate, receipt } = {}) {
     rows.push(item(bold('Gate at time of override: '), text(`${gate.rawVerdict} (score ${gate.score})`)));
     rows.push(
       typeof receipt === 'string' && receipt !== ''
-        ? item(bold('Gate receipt: '), text(`${receipt} (fingerprint of that run, verifiable in ShipFence)`))
+        ? item(bold('Gate receipt: '), text(`${receipt} (fingerprint of the stored gate record)`))
         : item(bold('Gate receipt: '), text('none kept for this run')),
     );
   }

@@ -81,10 +81,15 @@ describe('issue panel', () => {
     assert.match(detail, /const TICK_MS = 60 \* 1000;/);
     assert.match(detail, /return \(\) => clearInterval\(timer\);/);
     assert.ok(!/setInterval|setTimeout/.test(code(entry)));
-    // No effect in the body re-runs the gate or records anything: only a person's click does.
+    // No effect records anything, and the clock's own effects never start a run. One effect
+    // may: once per override, when that override's time has run out (see render.test.js).
     const effects = [...code(detail).matchAll(/useEffect\(\(\) => \{([\s\S]*?)\n  \}, \[[^\]]*\]\);/g)].map((m) => m[1]);
-    assert.equal(effects.length, 2);
-    for (const body of effects) assert.ok(!/onRun|onRecordOverride|onSubmit/.test(body), body);
+    assert.equal(effects.length, 3);
+    for (const body of effects) assert.ok(!/onRecordOverride|onSubmit/.test(body), body);
+    const starters = effects.filter((body) => /onRun\(\)/.test(body));
+    assert.equal(starters.length, 1);
+    assert.match(starters[0], /if \(!overrideEnded \|\| !onRun \|\| endedOverride\.current === overrideEnd\) return;\s+endedOverride\.current = overrideEnd;\s+onRun\(\);/);
+    assert.ok(!/setInterval/.test(starters[0]));
   });
 
   test('a failed run clears the old verdict instead of leaving it on screen', () => {
@@ -113,12 +118,22 @@ describe('issue panel', () => {
     assert.match(entry, /title: 'Override recorded'/);
   });
 
-  test('a receipt is called a fingerprint that is verifiable in ShipFence, never a proof', () => {
-    assert.match(detail, /A fingerprint of this verdict/);
-    assert.match(detail, /verifiable in ShipFence/);
+  test('a receipt is called the fingerprint of the stored gate record, and nothing claims more than the code can show', async () => {
+    assert.match(detail, /Fingerprint of the stored gate record/);
+    // No lookup tool exists yet, so nothing says a receipt can be verified or is proof of anything.
+    const OVERCLAIM = /proof|cryptographic|verifiable/i;
     for (const path of [...SCREENS, 'src/policy/panel.js', 'src/policy/audit.js', 'README.md']) {
-      assert.ok(!/cryptographic|\bproof\b|\bsigned\b/i.test(read(path)), path);
+      assert.ok(!OVERCLAIM.test(read(path)), path);
+      assert.ok(!/\bsigned\b/i.test(read(path)), path);
     }
+    const { overrideAuditAdf } = await import('../src/policy/audit.js');
+    const override = { id: 'o', target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: '2026-12-10T12:00:00.000Z', expiresAt: '2026-12-10T16:00:00.000Z', covers: [] };
+    const comment = JSON.stringify(overrideAuditAdf(override, { recordedBy: 'acc-1', gate: { rawVerdict: 'BLOCK', score: 20 }, receipt: 'ab'.repeat(32) }));
+    assert.ok(!OVERCLAIM.test(comment));
+    // What the README does say.
+    const readme = read('README.md');
+    assert.match(readme, /not a signature/);
+    assert.match(readme, /does not yet have a tool that looks one up/);
   });
 
   test('icons, colour and space tokens, and lozenge colours are ones this version has', () => {
@@ -229,6 +244,19 @@ describe('admin page', () => {
     assert.match(read('src/resolvers/admin.js'), /policyHash: safePolicyHash\(policy\)/);
     // The page never hashes anything itself: no crypto in a UI bundle.
     for (const screen of SCREENS) assert.ok(!/node:crypto|receipt\.js/.test(read(screen)), screen);
+  });
+  test('the settings have their own heading, so the sections do not read as part of the preset', () => {
+    const preset = admin.indexOf('Start from a preset');
+    const settings = admin.search(/<Heading size="small" as="h2">\s+Settings\s+<\/Heading>/);
+    const firstSection = admin.indexOf('{SECTIONS.map((section) => (');
+    assert.ok(preset > 0 && preset < settings && settings < firstSection);
+    assert.equal(admin.split('as="h2"').length - 1, 2);
+  });
+  test('an empty freeze name gets its own short message; a bad one keeps the rules', () => {
+    assert.match(admin, /if \(name === ''\) \{\s+errors\.name = 'Enter a name\.';\s+\} else if \(!WINDOW_NAME\.test\(name\)\) \{\s+errors\.name = `Use letters, numbers/);
+  });
+  test('the change history shows a switch as On or Off, not as true or false', () => {
+    assert.match(admin, /if \(typeof v === 'boolean'\) return v \? 'On' : 'Off';/);
   });
   test('every policy setting has a field or its own tab, so a save never drops one', async () => {
     const { DEFAULT_POLICY } = await import('../src/policy/defaults.js');

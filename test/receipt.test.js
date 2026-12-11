@@ -55,6 +55,14 @@ const run = (over = {}, scope = SCOPE) => {
   return describeRun(evaluateGate(i), { scope, input: i });
 };
 const MARKERS = /MARKER-/;
+const copyOf = (r) => JSON.parse(JSON.stringify(r));
+// A forger who edits a record and then brings its own hashes back in line.
+const rehash = (r) => {
+  r.inputsHash = inputsHash(r.inputs);
+  r.stateHash = stateHash(r);
+  r.fingerprint = fingerprint(r);
+  return r;
+};
 
 describe('canonical JSON', () => {
   test('does not depend on key order, at any depth', () => {
@@ -136,6 +144,27 @@ describe('fingerprint', () => {
     assert.notEqual(a.fingerprint, b.fingerprint);
   });
 
+  test('the override is part of the state: replacing one override with another is a state change', () => {
+    const first = run({ issues: [BLOCKER], overrides: [OVERRIDE] });
+    const second = run({ issues: [BLOCKER], overrides: [{ ...OVERRIDE, id: 'o-2' }] });
+    // Everything a person sees is the same: verdict, score, rules and policy.
+    assert.deepEqual([second.verdict, second.rawVerdict, second.score, second.rules, second.policyHash], [first.verdict, first.rawVerdict, first.score, first.rules, first.policyHash]);
+    assert.deepEqual([first.overrideId, second.overrideId], ['o-1', 'o-2']);
+    assert.notEqual(second.stateHash, first.stateHash);
+    assert.notEqual(stateHash({ ...first, overrideId: null }), first.stateHash);
+    assert.equal(stateHash({ ...first }), first.stateHash);
+  });
+
+  test('evidence ids are sorted, whatever order the engine lists them in', () => {
+    // The engine lists P1 incidents before P2 ones, so its own order here is OPS-9, OPS-1.
+    const p1 = { key: 'OPS-9', severity: 'P1', services: ['payments'], statusCategory: 'new' };
+    const p2 = { key: 'OPS-1', severity: 'P2', services: ['payments'], statusCategory: 'new' };
+    const i = input({ incidents: [p2, p1] });
+    const result = evaluateGate(i);
+    assert.deepEqual(result.rules[1].evidence.map((e) => e.id), ['OPS-9', 'OPS-1']);
+    assert.deepEqual(projectRules(result.rules, projectInputs(i))[1].ids, ['OPS-1', 'OPS-9']);
+  });
+
   test('the state hash ignores the time and the inputs, and follows everything shown', () => {
     const a = run({ issues: [BLOCKER] });
     const later = run({ issues: [BLOCKER], now: at(2) });
@@ -204,7 +233,8 @@ describe('what a run record is built from', () => {
 describe('reproduce', () => {
   test('true for a stored run, for every situation the engine fixtures cover', () => {
     for (const { name, input: i } of V1_SITUATIONS) {
-      const scope = { projectKey: 'SHIP', issueKey: i.target.startsWith('release:') ? null : i.target, releaseTag: null, serviceName: i.serviceName };
+      // The fixtures are engine inputs with no issue being gated, so the scope has none either.
+      const scope = { projectKey: 'SHIP', issueKey: null, releaseTag: null, serviceName: i.serviceName };
       const r = describeRun(evaluateGate(i), { scope, input: i });
       assert.equal(reproduce(JSON.parse(JSON.stringify(r))), true, name);
     }
@@ -233,21 +263,21 @@ describe('reproduce', () => {
 
   test('true when the fix version name could not be read, and that flag is part of what is hashed', () => {
     const unreadable = { releaseTag: null, policy: { maxUnfinishedIssues: 0 }, sources: { release: { ok: false, error: 'the fix version name has no usable characters' } } };
-    const r = run(unreadable);
+    const NO_RELEASE = { ...SCOPE, releaseTag: null }; // the searches were not narrowed by a release
+    const r = run(unreadable, NO_RELEASE);
     const rule = r.rules.find((x) => x.rule === 'RELEASE_SCOPE_COMPLETE');
     assert.deepEqual([rule.status, rule.code, r.verdict], ['BLOCK', 'SOURCE_UNAVAILABLE', 'BLOCK']);
     assert.deepEqual(r.inputs.sources.release, { ok: false });
     assert.equal(reproduce(JSON.parse(JSON.stringify(r))), true);
     // Without the flag the same gate reads "no release in scope" and passes: a different run.
-    const readable = run({ ...unreadable, sources: {} });
+    const readable = run({ ...unreadable, sources: {} }, NO_RELEASE);
     assert.equal(readable.verdict, 'PASS');
     assert.notEqual(readable.inputsHash, r.inputsHash);
     assert.notEqual(readable.stateHash, r.stateHash);
     // A record written before the flag existed has no `release` entry and still re-runs.
     const older = JSON.parse(JSON.stringify(readable));
     delete older.inputs.sources.release;
-    older.inputsHash = inputsHash(older.inputs);
-    assert.equal(reproduce(older), true);
+    assert.equal(reproduce(rehash(older)), true);
   });
 
   test('true for a fix version name the gate would not put in a query; the name is kept as the engine was given it', () => {
@@ -283,8 +313,7 @@ describe('reproduce', () => {
       // Dropping the "blocking" note from the stored inputs no longer reproduces the verdict.
       const repaired = JSON.parse(JSON.stringify(r));
       repaired.inputs.policyBlocking = [];
-      repaired.inputsHash = inputsHash(repaired.inputs);
-      assert.equal(reproduce(repaired), false);
+      assert.equal(reproduce(rehash(repaired)), false);
     }
   });
 
@@ -315,8 +344,83 @@ describe('reproduce', () => {
     });
   });
 
+  test('false when the record does not match its own fingerprint: target, scope and time cannot be edited', () => {
+    const r = copyOf(run({ issues: [BLOCKER] }));
+    assert.equal(reproduce(r), true);
+    // The reviewer's probe: the record is moved to another issue and another day.
+    const moved = copyOf(r);
+    moved.target = 'OTHER-9';
+    moved.scope.issueKey = 'OTHER-9';
+    moved.at = '2020-01-01T00:00:00.000Z';
+    assert.equal(reproduce(moved), false);
+    for (const [field, value] of Object.entries({ at: at(5), target: 'SHIP-2', fingerprint: 'f'.repeat(64), v: 2, engine: 1, rawVerdict: 'WARN' })) {
+      assert.equal(reproduce({ ...copyOf(r), [field]: value }), false, field);
+    }
+    assert.equal(reproduce({ ...copyOf(r), scope: { ...r.scope, serviceName: 'search' } }), false);
+    assert.equal(reproduce({ ...copyOf(r), fingerprint: undefined }), false);
+    // Not part of the receipt, so not part of the check.
+    assert.equal(reproduce({ ...copyOf(r), via: 'mcp', pinned: true, seq: 9 }), true);
+  });
+
+  test('false when the fingerprint is brought back in line but the inputs are for another target, time or scope', () => {
+    const r = copyOf(run({ issues: [BLOCKER] }));
+    const forged = (change) => {
+      const copy = copyOf(r);
+      change(copy);
+      return rehash(copy); // inputsHash and fingerprint agree with the edited record again
+    };
+    const cases = {
+      'record target': (x) => (x.target = 'OTHER-9'),
+      'record time': (x) => (x.at = at(5)),
+      'record issue': (x) => (x.scope.issueKey = 'SHIP-2'),
+      'record service': (x) => (x.scope.serviceName = 'search'),
+      'record release': (x) => (x.scope.releaseTag = 'v9'),
+      'inputs target': (x) => (x.inputs.target = 'OTHER-9'),
+      'inputs time': (x) => (x.inputs.now = at(5)),
+      'inputs issue': (x) => (x.inputs.gatedIssueKey = 'SHIP-2'),
+      'inputs service': (x) => (x.inputs.serviceName = 'search'),
+      'inputs release': (x) => (x.inputs.releaseTag = 'v9'),
+    };
+    for (const [name, change] of Object.entries(cases)) assert.equal(reproduce(forged(change)), false, name);
+    assert.equal(reproduce(forged(() => {})), true);
+  });
+
+  test('false when the policy was changed and the verdict would be the same', () => {
+    const r = copyOf(run({ issues: [BLOCKER] }));
+    const copy = copyOf(r);
+    copy.policy.maxStaleDocDays += 1; // the runbook is two days old either way
+    assert.equal(evaluateGate(input({ issues: [BLOCKER], policy: copy.policy })).verdict, r.verdict);
+    assert.equal(reproduce(copy), false);
+    // The policy hash on its own, moved to another policy, fails too: the re-run is hashed and compared.
+    const swapped = copyOf(r);
+    swapped.policyHash = policyHash({ maxStaleDocDays: 31 });
+    assert.equal(reproduce(rehash(swapped)), false);
+  });
+
+  test('false when the override on the record is not the one the engine finds', () => {
+    const overridden = copyOf(run({ issues: [BLOCKER], overrides: [OVERRIDE] }));
+    assert.equal(overridden.overrideId, 'o-1');
+    assert.equal(reproduce(overridden), true);
+    const dropped = copyOf(overridden);
+    dropped.overrideId = null;
+    assert.equal(reproduce(copyOf(dropped)), false);
+    assert.equal(reproduce(rehash(dropped)), false); // even with the hashes brought back in line
+    const renamed = copyOf(overridden);
+    renamed.overrideId = 'o-x';
+    assert.equal(reproduce(rehash(renamed)), false);
+
+    const plain = copyOf(run({ issues: [BLOCKER] }));
+    assert.equal(plain.overrideId, null);
+    const claimed = copyOf(plain);
+    claimed.overrideId = 'o-x';
+    assert.equal(reproduce(copyOf(claimed)), false);
+    assert.equal(reproduce(rehash(claimed)), false);
+  });
+
   test("says so when the inputs were not kept, and is false for something that is not a record", () => {
     assert.equal(reproduce({ ...run(), inputs: null }), 'inputs-not-stored');
+    // A record that does not match its own fingerprint is false before the inputs are looked at.
+    assert.equal(reproduce({ ...run(), inputs: null, score: 1 }), false);
     for (const bad of [null, undefined, 'x', 7]) assert.equal(reproduce(bad), false);
     assert.equal(reproduce({ inputs: {} }), false);
   });
@@ -326,7 +430,7 @@ describe('diffRuns', () => {
   const blocked = run({ issues: [BLOCKER] });
 
   test('no previous run: first, nothing compared', () => {
-    assert.deepEqual(diffRuns(undefined, blocked), { first: true, changed: false, verdict: null, rawVerdict: null, score: null, rules: [], policyChanged: false, override: null });
+    assert.deepEqual(diffRuns(undefined, blocked), { first: true, changed: false, scope: null, verdict: null, rawVerdict: null, score: null, rules: [], policyChanged: false, override: null });
   });
 
   test('the same state: nothing changed', () => {
@@ -369,6 +473,21 @@ describe('diffRuns', () => {
     assert.equal(diffRuns(overridden, run({ issues: [BLOCKER], overrides: [{ ...OVERRIDE, id: 'o-2' }] })).override, 'replaced');
     // Fixed while overridden: the verdict word changes even though both are a pass.
     assert.deepEqual(diffRuns(overridden, run()).verdict, { from: 'PASS (OVERRIDDEN)', to: 'PASS' });
+  });
+
+  test('a change of what was checked is reported as a scope change', () => {
+    const before = run({ incidents: [INCIDENT] });
+    const moved = run({ incidents: [INCIDENT], serviceName: 'search' }, { ...SCOPE, serviceName: 'search' });
+    const d = diffRuns(before, moved);
+    assert.deepEqual(d.scope, { releaseTag: null, serviceName: { from: 'payments', to: 'search' } });
+    assert.equal(d.changed, true);
+    // The incident is for payments, so it leaves the list: the scope line is what explains that.
+    assert.deepEqual(d.rules.map((r) => [r.rule, r.removed]), [['NO_ACTIVE_INCIDENTS', ['OPS-3']]]);
+    const rereleased = diffRuns(run(), run({ releaseTag: 'v2.5.0' }, { ...SCOPE, releaseTag: 'v2.5.0' }));
+    assert.deepEqual(rereleased.scope, { releaseTag: { from: 'v2.4.0', to: 'v2.5.0' }, serviceName: null });
+    assert.equal(rereleased.changed, true);
+    assert.equal(diffRuns(run(), run({}, { ...SCOPE, serviceName: null })).scope.serviceName.to, null);
+    assert.equal(diffRuns(run(), run({ now: at(1) })).scope, null);
   });
 
   test('a policy change is reported even when nothing else moved', () => {

@@ -1,9 +1,9 @@
 // Receipts: a fingerprint of one gate run, and the pure helpers that compare and re-run
 // stored runs.
 //
-// A receipt is a SHA-256 over a fixed, canonical description of the run. It is a
-// tamper-evident record id inside the app: it only verifies when the engine wrote the
-// matching record to app storage (lib/history.js). It is not a signature and proves nothing
+// A receipt is a SHA-256 over a fixed, canonical description of the run. It is the
+// fingerprint of the stored gate record: a receipt is only good when the engine wrote the
+// matching record to app storage (lib/history.js). It is not a signature and shows nothing
 // to someone who does not trust the app.
 //
 // Nothing here holds an issue summary, a page title, an account id, an approver name or an
@@ -210,8 +210,15 @@ export function describeRun(result, { scope, input }) {
 export function diffRuns(previous, current) {
   const label = (run) => (run.overrideId ? 'PASS (OVERRIDDEN)' : String(run.verdict));
   const change = (from, to) => (from === to ? null : { from, to });
-  const empty = { first: !previous, changed: false, verdict: null, rawVerdict: null, score: null, rules: [], policyChanged: false, override: null };
+  const empty = { first: !previous, changed: false, scope: null, verdict: null, rawVerdict: null, score: null, rules: [], policyChanged: false, override: null };
   if (!previous || !current) return empty;
+
+  // What was checked. For an issue the release and service come from the issue itself, so a
+  // change here means the issue was moved to another release or service, and the evidence
+  // lists below are about a different set of items.
+  const was = cleanScope(previous.scope);
+  const now = cleanScope(current.scope);
+  const scope = { releaseTag: change(was.releaseTag, now.releaseTag), serviceName: change(was.serviceName, now.serviceName) };
 
   const before = new Map(cleanRules(previous.rules).map((r) => [r.rule, r]));
   const after = new Map(cleanRules(current.rules).map((r) => [r.rule, r]));
@@ -231,35 +238,59 @@ export function diffRuns(previous, current) {
     if (entry.status || entry.code || entry.added.length || entry.removed.length) rules.push(entry);
   }
 
-  const was = text(previous.overrideId);
-  const is = text(current.overrideId);
+  const hadOverride = text(previous.overrideId);
+  const hasOverride = text(current.overrideId);
   const diff = {
     first: false,
+    scope: scope.releaseTag || scope.serviceName ? scope : null,
     verdict: change(label(previous), label(current)),
     rawVerdict: change(String(previous.rawVerdict), String(current.rawVerdict)),
     score: change(previous.score ?? null, current.score ?? null),
     rules,
     policyChanged: text(previous.policyHash) !== text(current.policyHash),
-    override: was === is ? null : !was ? 'started' : !is ? 'ended' : 'replaced',
+    override: hadOverride === hasOverride ? null : !hadOverride ? 'started' : !hasOverride ? 'ended' : 'replaced',
   };
-  return { ...diff, changed: Boolean(diff.verdict || diff.rawVerdict || diff.score || rules.length || diff.policyChanged || diff.override) };
+  return { ...diff, changed: Boolean(diff.scope || diff.verdict || diff.rawVerdict || diff.score || rules.length || diff.policyChanged || diff.override) };
 }
 
 /**
- * Run the engine again on a stored run's inputs and policy, at the stored time, and compare
- * the verdict, the score and each rule's status, code and evidence ids with the record.
+ * Check a stored run against itself, then run the engine again on its inputs and policy at
+ * the stored time and compare the verdict, the score, the override, the policy and each
+ * rule's status, code and evidence ids with the record.
  *
- * Returns true, false, or 'inputs-not-stored' when the inputs were too large to keep. A
- * stored input or policy that no longer matches its own hash is false: the run cannot be
- * shown to be the one the engine made.
+ * Returns true, false, or 'inputs-not-stored' when the inputs were too large to keep. It is
+ * false when any of these does not hold:
+ *   - the record matches its own fingerprint;
+ *   - the stored inputs and policy match their own hashes;
+ *   - the stored inputs are for the record's target, time and scope;
+ *   - the engine, run again, gives what the record says.
+ *
+ * True means the record is whole and the engine gives that answer for those inputs. It does
+ * not show that Jira held that data, and it cannot tell a record that was rewritten as a
+ * whole, hashes included, from the original. That needs the receipt as it was handed out,
+ * for example in an audit comment.
  */
 export function reproduce(record) {
   if (!record || typeof record !== 'object') return false;
+  try {
+    if (fingerprint(record) !== record.fingerprint) return false;
+  } catch {
+    return false;
+  }
   if (record.inputs === null || record.inputs === undefined) return 'inputs-not-stored';
   try {
     const { inputs } = record;
     if (inputsHash(inputs) !== record.inputsHash) return false;
     if (policyHash(record.policy) !== record.policyHash) return false;
+    // The inputs must be the ones for this record: same target, same time, same scope.
+    const scope = cleanScope(record.scope);
+    if (text(inputs.target) !== text(record.target)) return false;
+    if (text(inputs.now) !== text(record.at)) return false;
+    if (text(inputs.gatedIssueKey) !== scope.issueKey) return false;
+    if (text(inputs.serviceName) !== scope.serviceName) return false;
+    // The release the rule counted against can be a name the searches were not narrowed by
+    // (the scope then has none). When the scope has a release, it is that one.
+    if (scope.releaseTag !== null && text(inputs.releaseTag) !== scope.releaseTag) return false;
 
     const policy = { ...normalizePolicy(record.policy).policy };
     for (const key of inputs.policyBlocking || []) policy[key] = INVALID_STORED_VALUE;
@@ -283,6 +314,7 @@ export function reproduce(record) {
       result.rawVerdict === record.rawVerdict &&
       result.score === record.score &&
       text(result.override?.id) === text(record.overrideId) &&
+      policyHash(result.policy) === record.policyHash &&
       same(projectRules(result.rules, inputs), cleanRules(record.rules))
     );
   } catch {

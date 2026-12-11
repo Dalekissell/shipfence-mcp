@@ -2,10 +2,11 @@
 // history, footer and the override form. The issue panel renders it; other screens can too.
 //
 // It decides nothing. Labels, ordering, counts and times come from policy/panel.js, and
-// whether an override can be recorded comes from the engine result. The clock here only
-// re-words two times the engine returned; it never re-runs the gate.
+// whether an override can be recorded comes from the engine result. The clock here re-words
+// two times the engine returned. It asks for a new run in one case only: once, when an
+// override's time runs out, because the verdict on screen would otherwise be out of date.
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -51,6 +52,8 @@ import {
   countdown,
   countsLine,
   defaultHours,
+  displayText,
+  evidenceLabel,
   hourOptions,
   notRecorded,
   overrideAction,
@@ -66,6 +69,7 @@ import {
   topReason,
   unverifiedText,
   utcLabel,
+  utcTime,
   verdictView,
   viaLabel,
 } from '../policy/panel.js';
@@ -106,6 +110,7 @@ const CARD = {
 };
 
 const CHANGE_ICON = {
+  scope: { glyph: 'info', color: 'color.icon.subtle' },
   verdict: { glyph: 'arrow-right', color: 'color.icon' },
   override: { glyph: 'lock-unlocked', color: 'color.icon.discovery' },
   added: { glyph: 'add', color: 'color.icon.danger' },
@@ -201,7 +206,7 @@ function ScopeLine({ scope }) {
   return (
     <Stack space="space.050">
       <Subtle>{text.line}</Subtle>
-      {text.wide && <Subtle>Add a fix version or a service:name label to narrow the check.</Subtle>}
+      {text.wide && <Subtle>Add a fix version, or a label such as service:payments, to narrow the check.</Subtle>}
     </Stack>
   );
 }
@@ -271,7 +276,7 @@ function OverrideStrip({ gate, now }) {
             {raw.lozenge}
           </Lozenge>
         </Inline>
-        <Subtle>Covers only the failures below. A new blocker, incident or unreadable source blocks the gate again.</Subtle>
+        <Subtle>Covers only the failures listed under Checks. Anything new that fails blocks the gate again.</Subtle>
       </Stack>
     </Box>
   );
@@ -291,10 +296,10 @@ function EvidenceList({ items }) {
       {shown.map((e) =>
         e.url ? (
           <Link key={`${e.kind}-${e.id}`} href={e.url} openNewTab>
-            {e.label}
+            {evidenceLabel(e)}
           </Link>
         ) : (
-          <Text key={`${e.kind}-${e.id}`}>{e.label}</Text>
+          <Text key={`${e.kind}-${e.id}`}>{evidenceLabel(e)}</Text>
         ),
       )}
       {more > 0 && (
@@ -327,7 +332,7 @@ function RuleCard({ rule, coveredUntil }) {
             {ruleLozenge(rule)}
           </Lozenge>
         </Inline>
-        <Text>{unverified ? unverified.body : rule.message}</Text>
+        <Text>{unverified ? unverified.body : displayText(rule.message)}</Text>
         {unverified && unverified.error && <Subtle>{unverified.error}</Subtle>}
         <EvidenceList items={rule.evidence} />
         {kind === 'blocked' && coveredUntil && <Subtle>Covered by the override until {coveredUntil}.</Subtle>}
@@ -397,9 +402,8 @@ function GateHistory({ history, now }) {
           key: 'at',
           content: (
             <Stack space="space.0">
-              <Tooltip content={utcLabel(run.at)}>
-                <Text>{relativeTime(run.at, now)}</Text>
-              </Tooltip>
+              <Text>{relativeTime(run.at, now)}</Text>
+              <Subtle>{utcLabel(run.at)}</Subtle>
               <Subtle>{viaLabel(run.via)}</Subtle>
             </Stack>
           ),
@@ -433,10 +437,7 @@ function GateHistory({ history, now }) {
       <Heading size="xsmall" as="h3">
         State changes
       </Heading>
-      <Subtle>
-        A run is recorded only when the verdict or its evidence changes. The newest {kept} are kept. A row starts when that
-        state was first seen.
-      </Subtle>
+      <Subtle>A row is added only when the verdict or its evidence changes. The newest {kept} are kept.</Subtle>
       <DynamicTable
         caption="Gate state changes, newest first"
         head={{
@@ -459,7 +460,7 @@ function GateHistory({ history, now }) {
 // Footer and receipt
 // ---------------------------------------------------------------------------
 const RECEIPT_HELP =
-  'A fingerprint of this verdict, its evidence and the policy. It stays the same until something changes, and it is verifiable in ShipFence. Paste it into a change ticket to show which check was run.';
+  'Fingerprint of the stored gate record: this verdict, its evidence and the policy. It stays the same until something changes. Paste it into a change ticket to show which check was run.';
 
 function Receipt({ gate, now }) {
   if (notRecorded(gate)) {
@@ -503,9 +504,9 @@ function PanelFooter({ gate, running, onRun, onOpenOverride, canRecord, now }) {
       </Inline>
       {running && <Subtle>Checking again.</Subtle>}
       {action.note && <Subtle>{action.note}</Subtle>}
-      <Tooltip content={utcLabel(gate.evaluatedAt)}>
-        <Subtle>Checked {relativeTime(gate.evaluatedAt, now)}. Fixed rules, no AI in the verdict.</Subtle>
-      </Tooltip>
+      <Subtle>
+        Checked {relativeTime(gate.evaluatedAt, now)} ({utcTime(gate.evaluatedAt)}). Fixed rules, no AI in the verdict.
+      </Subtle>
       <Receipt gate={gate} now={now} />
     </Stack>
   );
@@ -545,7 +546,7 @@ function OverrideModal({ gate, onSubmit, onClose }) {
           <List type="unordered">
             {blockingRules(gate).map((r) => (
               <ListItem key={r.rule}>
-                {ruleName(r.rule)}: {r.message}
+                {ruleName(r.rule)}: {displayText(r.message)}
               </ListItem>
             ))}
           </List>
@@ -617,6 +618,18 @@ export function GateDetail({ gate, error, errorCode, running = false, history, o
   useEffect(() => {
     setNow(Date.now());
   }, [gate]);
+
+  // When an override's time runs out with the screen open, the verdict on it is no longer
+  // true. The gate is asked again, once for that override, and the engine decides what the
+  // screen says next. This is the only run the clock ever starts; a tick never starts another.
+  const endedOverride = useRef(null);
+  const overrideEnd = gate && gate.override ? gate.override.expiresAt : null;
+  const overrideEnded = overrideEnd !== null && countdown(gate.override, now).ended;
+  useEffect(() => {
+    if (!overrideEnded || !onRun || endedOverride.current === overrideEnd) return;
+    endedOverride.current = overrideEnd;
+    onRun();
+  }, [overrideEnded, overrideEnd, onRun]);
 
   if (errorCode === 'FORBIDDEN') {
     return (

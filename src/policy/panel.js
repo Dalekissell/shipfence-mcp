@@ -17,6 +17,52 @@ export const RULE_NAMES = Object.freeze({
 });
 export const ruleName = (rule) => (Object.hasOwn(RULE_NAMES, rule) ? RULE_NAMES[rule] : String(rule));
 
+// The policy page's label for each setting. Engine messages name a setting by its key; on a
+// screen the key is shown as the label an admin will look for. test/panel.test.js checks
+// these against the policy page.
+export const POLICY_LABELS = Object.freeze({
+  maxOpenBlockers: 'Open blockers allowed',
+  blockerPriorities: 'Blocker priorities',
+  blockerLabels: 'Blocker labels',
+  checkIncidents: 'Check incidents',
+  blockOnActiveP1: 'Block on an active P1 incident',
+  warnOnActiveP2: 'Warn on an active P2 incident',
+  incidentIssueTypes: 'Incident issue types',
+  incidentProjectKeys: 'Incident projects',
+  requireRollbackRunbook: 'Require a rollback runbook',
+  maxStaleDocDays: 'Runbook is stale after (days)',
+  maxUnfinishedIssues: 'Unfinished issues allowed in a release',
+  allowOverrides: 'Allow audited overrides',
+  allowMcpOverrides: 'Allow overrides through MCP',
+  maxOverrideHours: 'Longest override (hours)',
+  failClosed: 'Block when a source cannot be read',
+  freezeWindows: 'Change freeze windows',
+});
+const POLICY_KEY = new RegExp(`\\b(${Object.keys(POLICY_LABELS).join('|')})\\b`, 'g');
+const COUNTED = /(\d+)((?: [A-Za-z0-9/-]+)+?)\(s\)/g;
+
+/**
+ * An engine message as a screen shows it: "1 issue(s)" becomes "1 issue", "3 day(s)" becomes
+ * "3 days", and a policy key becomes the policy page's label for it. Wording only. The
+ * engine's own strings are not changed: other callers and stored results depend on them.
+ */
+export function displayText(message) {
+  if (typeof message !== 'string') return '';
+  const reword = (part) => part.replace(COUNTED, (_, n, words) => `${n}${words}${n === '1' ? '' : 's'}`).replace(POLICY_KEY, (key) => `"${POLICY_LABELS[key]}"`);
+  // A name the engine put in quotes (a release, a service, a freeze) is left exactly as it is.
+  return message
+    .split(/("[^"]*")/)
+    .map((part, i) => (i % 2 === 1 ? part : reword(part)))
+    .join('');
+}
+
+const PAGE_AGE = /\((\d+) day\(s\) old\)$/;
+/** An evidence label as shown. Only the age the engine adds to a page is reworded; issue text is never touched. */
+export function evidenceLabel(e) {
+  const label = typeof e?.label === 'string' ? e.label : String(e?.id ?? '');
+  return e?.kind === 'page' ? label.replace(PAGE_AGE, (_, n) => `(${n} ${n === '1' ? 'day' : 'days'} old)`) : label;
+}
+
 // ---------------------------------------------------------------------------
 // Verdict
 // ---------------------------------------------------------------------------
@@ -41,9 +87,10 @@ const NOT_CHECKED = [CODE.INCIDENT_CHECK_OFF, CODE.RELEASE_SCOPE_NOT_CHECKED];
 const STATUS_WORDS = { PASS: 'Pass', WARN: 'Warn', BLOCK: 'Blocked' };
 const SOURCE_NAMES = { jira: 'Jira issues', incidents: 'incidents', confluence: 'Confluence', release: "the issue's fix version name" };
 const sourceName = (rule) => (Object.hasOwn(SOURCE_NAMES, rule?.source) ? SOURCE_NAMES[rule.source] : 'a source');
-// What to do about it. A fix version name is fixed on the version, not on the policy page.
-const SOURCE_ADVICE = { release: 'Give the fix version a name with letters or numbers.' };
-const sourceAdvice = (rule) => (Object.hasOwn(SOURCE_ADVICE, rule?.source) ? SOURCE_ADVICE[rule.source] : 'Ask a Jira admin to check the setup on the ShipFence policy page.');
+// What to do about it, in words that are true of this version: there is no setup check to
+// point at yet. A fix version name is fixed on the version itself.
+const sourceAdvice = (rule) =>
+  rule?.source === 'release' ? 'Give the fix version a name with letters or numbers.' : `Ask a Jira admin to check that ShipFence is installed for this site and can read ${sourceName(rule)}.`;
 
 /** `unverified` (a source could not be read), `blocked`, `warn`, `off` (not checked) or `pass`. */
 export function ruleKind(rule) {
@@ -106,9 +153,14 @@ export function topReason(gate, now) {
     const left = countdown(gate.override, now);
     return left.ended ? `Override by ${gate.override.approver}. It has ended.` : `Override by ${gate.override.approver}. Ends in ${left.remaining}.`;
   }
-  const first = cardRules(gate)[0];
-  if (!first || rank(first) === 4) return 'All checks passed.';
-  if (ruleKind(first) !== 'unverified') return first.message;
+  const cards = cardRules(gate);
+  const first = cards[0];
+  if (!first || rank(first) === 4) {
+    // A check that did not run did not pass. Say how many were left out.
+    const skipped = cards.filter((r) => ruleKind(r) === 'off').length;
+    return skipped === 0 ? 'All checks passed.' : `All checks that ran passed. ${skipped} not checked.`;
+  }
+  if (ruleKind(first) !== 'unverified') return displayText(first.message);
   return first.status === STATUS.BLOCK
     ? `Could not verify ${sourceName(first)}. The release is blocked until ShipFence can read it.`
     : `Could not verify ${sourceName(first)}. Policy treats this as a warning.`;
@@ -119,7 +171,7 @@ export function topReason(gate, now) {
 // ---------------------------------------------------------------------------
 const messagesFor = (gate, rule) => (gate?.warnings || []).filter((w) => w.rule === rule).map((w) => w.message);
 export const scopeNotes = (gate) => messagesFor(gate, 'SCOPE');
-export const policyNotes = (gate) => messagesFor(gate, 'POLICY_CONFIG');
+export const policyNotes = (gate) => messagesFor(gate, 'POLICY_CONFIG').map(displayText);
 /** True when the run has no receipt because it could not be recorded. */
 export const notRecorded = (gate) => messagesFor(gate, 'HISTORY').length > 0 || !gate?.receipt;
 
@@ -139,6 +191,12 @@ const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 const ms = (v) => (v instanceof Date ? v.getTime() : typeof v === 'number' ? v : Date.parse(v));
+
+/** "18:00 UTC": the time of day, for beside a relative time. */
+export function utcTime(iso) {
+  const t = ms(iso);
+  return Number.isFinite(t) ? `${new Date(t).toISOString().slice(11, 16)} UTC` : '';
+}
 
 /** "2026-12-10 18:00 UTC". */
 export function utcLabel(iso) {
@@ -256,6 +314,10 @@ const idList = (ids) => (ids.length > MAX_IDS ? `${ids.slice(0, MAX_IDS).join(',
 export function changeLines(diff) {
   if (!diff || diff.first || !diff.changed) return [];
   const lines = [];
+  // What was checked comes first: it explains every line under it.
+  const named = (v) => (v === null || v === undefined ? 'none' : String(v));
+  if (diff.scope?.releaseTag) lines.push({ kind: 'scope', text: `Scope changed: release ${named(diff.scope.releaseTag.from)} to ${named(diff.scope.releaseTag.to)}.` });
+  if (diff.scope?.serviceName) lines.push({ kind: 'scope', text: `Scope changed: service ${named(diff.scope.serviceName.from)} to ${named(diff.scope.serviceName.to)}.` });
   if (diff.verdict) lines.push({ kind: 'verdict', text: `Verdict changed from ${word(VERDICT_WORDS, diff.verdict.from)} to ${word(VERDICT_WORDS, diff.verdict.to)}.` });
   if (diff.override === 'started') lines.push({ kind: 'override', text: 'Override started.' });
   if (diff.override === 'ended') lines.push({ kind: 'override', text: 'Override ended.' });

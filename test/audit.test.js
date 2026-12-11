@@ -34,12 +34,13 @@ test('audit comment without gate snapshot or recorder still renders', () => {
   assert.ok(!flat.includes('Gate at time'));
 });
 
-test('the receipt of the gate run is cited as a fingerprint, verifiable in ShipFence', () => {
+test('the receipt of the gate run is cited as the fingerprint of the stored gate record, and claims no more', () => {
   const receipt = 'ab'.repeat(32);
   const flat = JSON.stringify(overrideAuditAdf(o, { recordedBy: 'acc-1', gate: { rawVerdict: 'BLOCK', score: 20 }, receipt }));
   assert.ok(flat.includes(`"text":"Gate receipt: "`));
-  assert.ok(flat.includes(`${receipt} (fingerprint of that run, verifiable in ShipFence)`));
-  assert.ok(!/cryptographic|proof|signed/i.test(flat));
+  assert.ok(flat.includes(`${receipt} (fingerprint of the stored gate record)`));
+  // The comment stays in Jira for good, so it says only what is true today: no lookup exists yet.
+  assert.ok(!/cryptographic|proof|signed|verifiable|verif/i.test(flat));
 });
 
 test('with no stored record the comment says no receipt was kept, and never invents one', () => {
@@ -47,7 +48,7 @@ test('with no stored record the comment says no receipt was kept, and never inve
     const flat = JSON.stringify(overrideAuditAdf(o, { recordedBy: 'acc-1', gate: { rawVerdict: 'BLOCK', score: 20 }, receipt }));
     assert.ok(flat.includes('Gate receipt: '));
     assert.ok(flat.includes('none kept for this run'));
-    assert.ok(!flat.includes('verifiable in ShipFence'));
+    assert.ok(!flat.includes('fingerprint of the stored gate record'));
   }
 });
 

@@ -192,7 +192,7 @@ describe('the verdict slab', () => {
   test('BLOCKED: counts, the top reason, the score bar and one h2', async () => {
     const r = await render({ gate: gate({ issues: [blocker(7)], docs: [STALE] }), history: LOADING });
     assert.deepEqual(headings(r, 'h2'), ['BLOCKED']);
-    assert.match(text(r), /BLOCKED BLOCKED 45 \/100 1 failing, 1 warning 1 open blocker issue\(s\); policy allows 0\. Score 45 out of 100/);
+    assert.match(text(r), /BLOCKED BLOCKED 45 \/100 1 failing, 1 warning 1 open blocker issue; policy allows 0\. Score 45 out of 100/);
     const slab = all(r, 'Box')[0];
     assert.equal(slab.props.backgroundColor, 'color.background.danger.bold');
     assert.equal(all(r, 'Icon')[0].props.label, 'BLOCKED'); // the verdict is in words on the icon too
@@ -217,7 +217,7 @@ describe('the verdict slab', () => {
     assert.match(text(narrow), /Checked: SHIP-1, release v2\.4\.0, service payments/);
     assert.doesNotMatch(text(narrow), /to narrow the check/);
     const wide = await render({ gate: gate({}, { scope: { ...SCOPE, releaseTag: null, serviceName: null } }), history: LOADING });
-    assert.match(text(wide), /Checked: SHIP-1, all open issues in the project, any service Add a fix version or a service:name label to narrow the check\./);
+    assert.match(text(wide), /Checked: SHIP-1, all open issues in the project, any service Add a fix version, or a label such as service:payments, to narrow the check\./);
   });
 
   test('notices: scope notes, invalid policy values and withheld issue text, only when present', async () => {
@@ -228,7 +228,9 @@ describe('the verdict slab', () => {
     const r = await render({ gate: g, history: LOADING });
     assert.deepEqual(all(r, 'SectionMessage').map((m) => [m.props.appearance, m.props.title]), [['information', 'Scope note'], ['warning', 'Policy has invalid values'], ['information', undefined]]);
     assert.match(text(r), /was ignored/);
-    assert.match(text(r), /maxOpenBlockers\. An admin can fix this on the ShipFence policy page\./);
+    // The setting is named as the policy page names it, not by its key.
+    assert.match(text(r), /defaults used\): "Open blockers allowed"\. An admin can fix this on the ShipFence policy page\./);
+    assert.doesNotMatch(text(r), /maxOpenBlockers/);
     assert.match(text(r), /Some evidence is in issues you cannot open\. Those show the issue key only\./);
     assert.match(text(r), /No failures, no warnings/); // notices are not counted as warnings
   });
@@ -246,7 +248,7 @@ describe('rule cards', () => {
       ['Pass', 'success', false],
       ['Not checked', 'default', false],
     ]);
-    assert.match(text(r), /ShipFence could not read incidents, so it cannot say this check passes\. No override can cover this\. Ask a Jira admin to check the setup on the ShipFence policy page\. Error: Jira search returned HTTP 500/);
+    assert.match(text(r), /ShipFence could not read incidents, so it cannot say this check passes\. No override can cover this\. Ask a Jira admin to check that ShipFence is installed for this site and can read incidents\. Error: Jira search returned HTTP 500/);
     assert.match(text(r), /Could not verify incidents\. The release is blocked until ShipFence can read it\./); // the slab's top reason
     const cards = all(r, 'Box').filter((b) => b.props.xcss?.borderStyle === 'solid');
     assert.deepEqual(cards.map((c) => c.props.backgroundColor), ['color.background.neutral', 'color.background.danger', 'color.background.warning', undefined, undefined]);
@@ -270,7 +272,7 @@ describe('rule cards', () => {
     const result = evaluateGate(engineInput({ issues: [blocker(7)] }));
     const shown = { ...redactForCaller(result, { visibleIds: new Set(), targetVisible: false }), scope: SCOPE, receipt: null, viewer: { canOverride: false } };
     const r = await render({ gate: shown, history: LOADING });
-    assert.deepEqual(all(r, 'Link').map(textOfInstance), ['SHIP-7', 'Runbook page (2 day(s) old)']);
+    assert.deepEqual(all(r, 'Link').map(textOfInstance), ['SHIP-7', 'Runbook page (2 days old)']);
     assert.doesNotMatch(text(r), /Blocker 7|Payments rollback runbook/);
   });
 });
@@ -309,7 +311,7 @@ describe('recording an override', () => {
     const { r } = await open();
     const modal = all(r, 'Modal')[0];
     assert.equal(all(r, 'ModalTitle')[0].props.appearance, 'warning');
-    assert.match(textOfInstance(modal), /Record an audited override This lets SHIP-1 ship while these failures stay open: No open blockers: 1 open blocker issue\(s\); policy allows 0\./);
+    assert.match(textOfInstance(modal), /Record an audited override This lets SHIP-1 ship while these failures stay open: No open blockers: 1 open blocker issue; policy allows 0\./);
     assert.deepEqual(field(r, undefined) && all(r, 'Select')[0].props.options.map((o) => o.value), [1, 2, 4, 8, 24, 48, 72]);
     assert.deepEqual(all(r, 'Select')[0].props.value, { label: '4 hours', value: 4 });
     assert.match(textOfInstance(modal), /Longest allowed: 72 hours\./);
@@ -363,6 +365,7 @@ describe('an override in force', () => {
     assert.match(t, /Ends 2026-12-10 15:00 UTC 2026-12-10 15:00 UTC/);
     assert.match(t, /Approved by Ana Lead\. Recorded by acc-ana Reason: CAB approved hotfix/);
     assert.match(t, /Without the override: Blocked/);
+    assert.match(t, /Covers only the failures listed under Checks\. Anything new that fails blocks the gate again\./);
     assert.match(t, /Override by Ana Lead\. Ends in 3 h\./);
     assert.match(t, /Covered by the override until 2026-12-10 15:00 UTC\./);
     assert.equal(all(r, 'ProgressBar').find((p) => p.props.ariaLabel === 'Override time remaining').props.value, 0.75);
@@ -377,7 +380,7 @@ describe('an override in force', () => {
     assert.equal(all(r, 'User').length, 0);
   });
 
-  test('the countdown is display only: time passing re-words it and never re-runs the gate', async () => {
+  test('while the override runs, the countdown is display only: time passing re-words it and never re-runs the gate', async () => {
     let runs = 0;
     const g = overridden();
     const before = JSON.stringify(g);
@@ -388,17 +391,68 @@ describe('an override in force', () => {
     assert.match(text(r), /Override ends in 2 h 14 min/);
     await act(async () => mock.timers.tick(120 * 60000));
     assert.match(text(r), /Override ends in 14 min/);
+    await act(async () => mock.timers.tick(13 * 60000));
+    assert.match(text(r), /Override ends in under a minute|Override ends in 1 min/);
     assert.deepEqual(headings(r, 'h2'), ['CLEAR TO SHIP (OVERRIDDEN)']); // still what the engine said
+    // 179 minutes of ticks: nothing was asked of the app, and the engine's result is untouched.
+    assert.equal(runs, 0);
+    assert.equal(JSON.stringify(g), before);
+  });
 
-    await act(async () => mock.timers.tick(15 * 60000));
+  test('when the override runs out with the panel open, the gate is asked again, once, and the engine decides what shows next', async () => {
+    let runs = 0;
+    const g = overridden();
+    const r = await render({ gate: g, history: LOADING, onRun: () => (runs += 1), onRecordOverride: async () => ({ ok: true }) });
+    await act(async () => mock.timers.tick(179 * 60000));
+    assert.equal(runs, 0);
+    await act(async () => mock.timers.tick(60000)); // the end instant
+    assert.equal(runs, 1);
+    // Until the answer is in, the stale parts say so and the button is the primary action.
     assert.match(text(r), /Override has ended\. Re-run gate to see the current verdict\./);
     assert.match(text(r), /Override by Ana Lead\. It has ended\./);
     assert.equal(button(r, 'Re-run gate')[0].props.appearance, 'primary');
-    // Nothing was asked of the app, and the result the engine returned is untouched.
-    assert.equal(runs, 0);
-    assert.equal(JSON.stringify(g), before);
-    assert.deepEqual(headings(r, 'h2'), ['CLEAR TO SHIP (OVERRIDDEN)']);
+    // More time passing does not start another run for the same override.
+    await act(async () => mock.timers.tick(30 * 60000));
+    assert.equal(runs, 1);
     assert.equal(button(r, 'Record override').length, 0);
+
+    // The engine's new answer replaces the stale slab: blocked, nothing "covered".
+    const blocked = gate({ issues: [blocker(7)], now: at(181) });
+    await act(async () => r.update(React.createElement(GateDetail, { gate: blocked, history: LOADING, onRun: () => (runs += 1), onRecordOverride: async () => ({ ok: true }) })));
+    assert.deepEqual(headings(r, 'h2'), ['BLOCKED']);
+    assert.doesNotMatch(text(r), /OVERRIDDEN|covered by an override|Covered by the override/);
+    await act(async () => mock.timers.tick(10 * 60000));
+    assert.equal(runs, 1);
+  });
+
+  test('if the app says the same override still applies, the panel does not ask in a loop', async () => {
+    let runs = 0;
+    const onRun = () => (runs += 1);
+    const r = await render({ gate: overridden(), history: LOADING, onRun });
+    await act(async () => mock.timers.tick(181 * 60000));
+    assert.equal(runs, 1);
+    // A clock that disagrees: the reply still carries the same override.
+    await act(async () => r.update(React.createElement(GateDetail, { gate: overridden(), history: LOADING, onRun })));
+    await act(async () => mock.timers.tick(10 * 60000));
+    assert.equal(runs, 1);
+    // A new override, when its own time runs out, gets its own single run.
+    const later = gate({ issues: [blocker(7)], overrides: [{ ...OVERRIDE, id: 'o-2', createdAt: at(190), expiresAt: at(250) }], now: at(195) });
+    await act(async () => r.update(React.createElement(GateDetail, { gate: later, history: LOADING, onRun })));
+    assert.equal(runs, 1);
+    await act(async () => mock.timers.tick(60 * 60000));
+    assert.equal(runs, 2);
+  });
+
+  test('a screen with no way to run the gate only re-words the ended override', async () => {
+    const r = await render({ gate: overridden(), history: LOADING });
+    await act(async () => mock.timers.tick(181 * 60000));
+    assert.match(text(r), /Override has ended\./);
+  });
+
+  test('the timer is cleared with the screen', async () => {
+    let runs = 0;
+    const r = await render({ gate: overridden(), history: LOADING, onRun: () => (runs += 1) });
+    await act(async () => mock.timers.tick(60 * 60000));
 
     await act(async () => r.unmount()); // the timer is cleared with the screen
     mounted.length = 0;
@@ -410,14 +464,16 @@ describe('footer and receipt', () => {
   test('when it was checked, the receipt in a read-only field, since when, and the policy fingerprint', async () => {
     const r = await render({ gate: gate(), history: LOADING, onRun: () => {} });
     const t = text(r);
-    assert.match(t, /Checked just now\. Fixed rules, no AI in the verdict\./);
+    // The exact time is on the line itself, not only behind a hover.
+    assert.match(t, /Checked just now \(12:00 UTC\)\. Fixed rules, no AI in the verdict\./);
     assert.match(t, /Verdict receipt/);
     assert.match(t, /This state since 30 min ago\. Policy cdcdcdcdcdcd\./);
     const receipt = r.root.findAll((n) => n.props.id === 'sf-receipt')[0];
     assert.deepEqual([receipt.props.value, receipt.props.isReadOnly, receipt.props.isMonospaced], ['ab'.repeat(32), true, true]);
     assert.equal(all(r, 'Label')[0].props.labelFor, 'sf-receipt');
-    const help = all(r, 'Tooltip').find((x) => /fingerprint of this verdict/.test(x.props.content));
-    assert.match(help.props.content, /verifiable in ShipFence/);
+    const help = all(r, 'Tooltip').find((x) => /stored gate record/.test(x.props.content));
+    assert.match(help.props.content, /^Fingerprint of the stored gate record/);
+    assert.doesNotMatch(help.props.content, /verif|proof/i);
     assert.doesNotMatch(t, /cryptographic|proof/i);
   });
 
@@ -437,7 +493,7 @@ describe('footer and receipt', () => {
     assert.equal(button(r, 'Re-run gate')[0].props.isLoading, true);
     assert.deepEqual(headings(r, 'h2'), ['CLEAR TO SHIP']);
     await act(async () => mock.timers.tick(3 * 60000));
-    assert.match(text(r), /Checked 3 min ago\./);
+    assert.match(text(r), /Checked 3 min ago \(12:00 UTC\)\./);
   });
 
   test('without handlers the screen is read-only: no buttons', async () => {
@@ -482,11 +538,12 @@ describe('history tab', () => {
     const t = textOfInstance(panel(r));
     assert.match(t, /What changed Compared with the state recorded 2 h ago \(2026-12-10 10:00 UTC\)\./);
     assert.match(t, /Verdict changed from Clear to Blocked\. New: SHIP-7 \(No open blockers\)\. No open blockers: Pass to Blocked\. Score 100 to 60\./);
-    assert.match(t, /State changes A run is recorded only when the verdict or its evidence changes\. The newest 50 are kept\./);
+    assert.match(t, /State changes A row is added only when the verdict or its evidence changes\. The newest 50 are kept\./);
     const rows = panel(r).findAll((n) => n.type === 'Row');
     assert.equal(rows.length, 2);
-    assert.match(textOfInstance(rows[0]), new RegExp(`2026-12-10 11:55 UTC 5 min ago Issue panel Blocked 60 ${blocked.fingerprint} ${blocked.fingerprint.slice(0, 12)}`));
-    assert.match(textOfInstance(rows[1]), /2 h ago Issue panel Clear 100/);
+    // The exact time is in the row itself, under the relative time.
+    assert.match(textOfInstance(rows[0]), new RegExp(`5 min ago 2026-12-10 11:55 UTC Issue panel Blocked 60 ${blocked.fingerprint} ${blocked.fingerprint.slice(0, 12)}`));
+    assert.match(textOfInstance(rows[1]), /2 h ago 2026-12-10 10:00 UTC Issue panel Clear 100/);
     assert.deepEqual(panel(r).findAll((n) => n.type === 'HeadCell').map(textOfInstance), ['First seen', 'Verdict', 'Score', 'Receipt']);
     assert.doesNotMatch(t, /Blocker 7/); // history has keys, never summaries
   });
@@ -538,6 +595,71 @@ describe('the panel itself', () => {
     assert.deepEqual(headings(r, 'h2'), ['BLOCKED']);
     assert.match(text(r), /The gate could not run ShipFence could not run the gate\. Try again\./);
     assert.doesNotMatch(text(r), /CLEAR TO SHIP/);
+  });
+
+  test('an older reply never replaces a newer one: the verdict and the history are those of the latest run', async () => {
+    const waiting = [];
+    const later = (reply) => () => new Promise((resolve) => waiting.push(() => resolve(reply)));
+    replies = { evaluate: { ok: true, data: gate() }, history };
+    const r = await mount();
+    assert.deepEqual(headings(r, 'h2'), ['CLEAR TO SHIP']);
+
+    // Two re-runs in a row. The first one's answer (BLOCKED) arrives after the second's (WARN).
+    const blockedHistory = { ok: true, data: historyOf(record({ issues: [blocker(7)], now: at(-1) }), record({ now: at(-50) })).data };
+    // The click is not awaited to its end here: the answer is held back on purpose.
+    const press = (node) => act(async () => { node.props.onClick(); });
+    replies.evaluate = later({ ok: true, data: gate({ issues: [blocker(7)] }) });
+    await press(button(r, 'Re-run gate')[0]);
+    replies.evaluate = later({ ok: true, data: gate({ docs: [STALE] }) });
+    await press(button(r, 'Re-run gate')[0]);
+    assert.equal(waiting.length, 2);
+    replies.history = { ok: true, data: historyOf(record({ docs: [STALE], now: at(-1) }), record({ now: at(-50) })).data };
+    await act(async () => waiting[1]());
+    await settle();
+    assert.deepEqual(headings(r, 'h2'), ['WARN']);
+    replies.history = blockedHistory;
+    await act(async () => waiting[0]());
+    await settle();
+    assert.deepEqual(headings(r, 'h2'), ['WARN'], 'the older BLOCKED answer was dropped');
+    assert.equal(button(r, 'Re-run gate')[0].props.isLoading, false);
+    assert.match(text(r), /Verdict changed from Clear to Warn\./);
+    assert.doesNotMatch(text(r), /Verdict changed from Clear to Blocked\./);
+    // The dropped answer did not start a history read of its own.
+    assert.deepEqual(calls.map((c) => c[0]), ['evaluate', 'history', 'evaluate', 'evaluate', 'history']);
+  });
+
+  test('an older history reply never replaces a newer one', async () => {
+    const waiting = [];
+    replies = { evaluate: { ok: true, data: gate() }, history: () => new Promise((resolve) => waiting.push(resolve)) };
+    const r = await mount();
+    await click(button(r, 'Re-run gate')[0]);
+    await settle();
+    assert.equal(waiting.length, 2); // one history read per run, both still out
+    const two = historyOf(record({ issues: [blocker(7)], now: at(-1) }), record({ now: at(-50) })).data;
+    await act(async () => waiting[1]({ ok: true, data: two }));
+    await settle();
+    assert.match(text(r), /Verdict changed from Clear to Blocked\./);
+    await act(async () => waiting[0]({ ok: false, code: 'ERROR', error: 'x' }));
+    await settle();
+    assert.match(text(r), /Verdict changed from Clear to Blocked\./);
+    assert.doesNotMatch(text(r), /History could not be loaded/);
+  });
+
+  test('when an override runs out with the panel open, the panel asks the app once and shows what it says', async () => {
+    const overriddenGate = gate({ issues: [blocker(7)], overrides: [OVERRIDE] });
+    replies = { evaluate: { ok: true, data: overriddenGate }, history };
+    const r = await mount();
+    assert.deepEqual(headings(r, 'h2'), ['CLEAR TO SHIP (OVERRIDDEN)']);
+    replies.evaluate = { ok: true, data: gate({ issues: [blocker(7)], now: at(181) }) };
+    await act(async () => mock.timers.tick(181 * 60000));
+    await settle();
+    assert.deepEqual(calls.map((c) => c[0]), ['evaluate', 'history', 'evaluate', 'history']);
+    assert.deepEqual(headings(r, 'h2'), ['BLOCKED']);
+    assert.match(text(r), /1 failing, no warnings/);
+    assert.doesNotMatch(text(r), /OVERRIDDEN|covered by an override|Covered by the override/);
+    await act(async () => mock.timers.tick(60 * 60000));
+    await settle();
+    assert.equal(calls.length, 4);
   });
 
   test('a bridge that rejects is shown as a failed run, in general words', async () => {

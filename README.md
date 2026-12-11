@@ -2,7 +2,7 @@
 
 ShipFence MCP is an Atlassian Forge app for Jira, Jira Service Management and Confluence. It decides whether a release is ready to ship. It returns PASS, WARN or BLOCK with a score, the failing rules and links to the evidence.
 
-For one Jira issue or project, ShipFence reads three things: open blocker issues, active incidents for the service, and the rollback runbook in Confluence. It also checks the site's change freeze windows and, when a limit is set, unfinished work in the release. It shows the verdict in a Jira issue panel, with one line saying what was checked, and can refuse a Jira workflow transition while a release is blocked. Each verdict carries a receipt, and the panel shows when the verdict last changed and why. It also exposes the same check as a Rovo MCP server, so Claude Code and other MCP clients can ask for a verdict before they open a pull request, merge, or deploy. The same check is available as a Rovo agent in Rovo chat.
+For one Jira issue or project, ShipFence reads three things: open blocker issues, active incidents for the service, and the rollback runbook in Confluence. It also checks the site's change freeze windows and, when a limit is set, unfinished work in the release. It shows the verdict in a Jira issue panel, with one line saying what was checked, and can refuse a Jira workflow transition while a release is blocked. A verdict for an issue, a whole project or an existing release carries a receipt, and the panel shows when the verdict last changed and why. It also exposes the same check as a Rovo MCP server, so Claude Code and other MCP clients can ask for a verdict before they open a pull request, merge, or deploy. The same check is available as a Rovo agent in Rovo chat.
 
 Entered in Atlassian Codegeist 2026, category Apps for Software Teams, with the bonus for Best App with Atlassian MCP.
 
@@ -57,31 +57,40 @@ The engine decides this in one place and returns it as `canOverride` on the resu
 
 ## The issue panel
 
-The panel opens with the verdict: BLOCKED, WARN, CLEAR TO SHIP or CLEAR TO SHIP (OVERRIDDEN), the score with a bar, the count of failing rules and warnings, and the one reason that matters most. One line under it says what was checked.
+The panel opens with the verdict: BLOCKED, WARN, CLEAR TO SHIP or CLEAR TO SHIP (OVERRIDDEN), the score with a bar, the count of failing rules and warnings, and the one reason that matters most. One line under it says what was checked. When every check that ran passed but some were not run, the line says "All checks that ran passed" and how many were not checked. On the panel a count reads "1 issue" or "3 issues", and a setting is named by its label on the policy page. The tools return the engine's own wording.
 
-- **Checks.** One card per rule, worst first. A rule whose source could not be read is drawn apart from a failure and labelled "Could not verify". It names the source and says no override can cover it. A card lists up to three evidence links, with the rest behind "Show more".
+- **Checks.** One card per rule, worst first. A rule whose source could not be read is drawn apart from a failure and labelled "Could not verify". It names the source, says no override can cover it, and says to ask a Jira admin to check that ShipFence is installed for the site and can read that source. A card lists up to three evidence links, with the rest behind "Show more".
 - **History.** What changed since the state before, and the list of state changes. See [History](#history).
-- **Override.** While an override applies, a strip shows who approved it, the reason, when it ends and how much time is left. The time left is worded again once a minute. That is display only. The gate is evaluated only when the panel opens and when someone clicks **Re-run gate**.
+- **Override.** While an override applies, a strip shows who approved it, the reason, when it ends and how much time is left. The time left is worded again once a minute. That is display only. The gate is evaluated when the panel opens and when someone clicks **Re-run gate**, with one exception: when an override's time runs out while the panel is open, the panel asks for the gate once more, so it does not go on saying the release is covered. It asks once for that override, and the engine decides what the panel shows next.
 - **Record override** opens a form: approver, how long it lasts, and a reason of 10 or more characters. The choices for how long never exceed `maxOverrideHours`. When the button is not offered on a blocked gate, a line says why.
-- **Footer.** When the gate was checked, the verdict receipt in a read-only field for copying, since when this state has held, and the short policy fingerprint.
+- **Footer.** When the gate was checked, with the time in UTC, the verdict receipt in a read-only field for copying, since when this state has held, and the short policy fingerprint.
 
 If the gate cannot run, the panel shows BLOCKED with the reason and no checks. No answer is never shown as a pass.
 
 ## Receipts
 
-Every recorded verdict has a receipt. It is a SHA-256 fingerprint of the run: the target and scope, the time, the verdict, the raw verdict, the score, each rule's status, reason code and evidence ids, the override id, a hash of the policy, and a hash of the inputs the engine was given.
+A recorded verdict has a receipt. It is the fingerprint of the stored gate record: a SHA-256 over the target and scope, the time, the verdict, the raw verdict, the score, each rule's status, reason code and evidence ids, the override id, a hash of the policy, and a hash of the inputs the engine was given.
 
 `evaluate-release-gate` returns it as `receipt`, with `stateSince` (when this state was first recorded) and `policyHash`. The panel shows it in the footer. The override audit comment cites the receipt of the blocked run it excuses.
+
+**Which runs get a receipt.** A record is kept only for a target that exists, so storage cannot grow with what a caller types:
+
+- an issue. Its release and service come from the issue itself.
+- a whole project, when no service name is given.
+- a release, when no service name is given and the project has a fix version with exactly that name. ShipFence asks Jira for the project's versions as the app. If Jira cannot answer, the run is not recorded.
+
+Every other run returns the same verdict with `receipt: null` and a warning that says which runs get receipts. A made-up release tag or service name writes nothing.
 
 What a receipt proves:
 
 - The engine produced this verdict, and the app stored the matching record. A receipt is returned only after its record is stored.
-- The record has not been edited since. Changing any field covered by the fingerprint gives a different fingerprint.
-- For most runs, the verdict can be reproduced. The record keeps the engine's inputs in a reduced form, and `reproduce` in `src/policy/receipt.js` runs the engine on them again and compares the result. Inputs larger than 64 KiB are not kept. The record says so, and the fingerprint still covers their hash.
+- A receipt held outside the app, for example in the audit comment, no longer matches the record if a field it covers is edited.
+- For most runs, the verdict can be reproduced. The record keeps the engine's inputs in a reduced form. `reproduce` in `src/policy/receipt.js` first checks the record against its own fingerprint, the stored inputs and policy against their own hashes, and that the inputs are for the record's target, time and scope. It then runs the engine on them again and compares the verdict, the score, the override, the policy and each rule. Inputs larger than 64 KiB are not kept. The record says so, and the fingerprint still covers their hash.
 
 What it does not prove:
 
-- Anything to someone who does not trust the app. A receipt is a fingerprint, verifiable in ShipFence, not a signature. Nobody outside the app can check it.
+- Anything to someone who does not trust the app. A receipt is a fingerprint, not a signature. Nobody outside the app can check it.
+- That a record was not rewritten as a whole, hashes included. The fingerprint has no secret in it. Only a receipt that was handed out earlier shows that.
 - That Jira or Confluence held that data. The inputs are what the app read at the time.
 - That the release is still in that state. A receipt describes one moment. The panel shows the current one.
 
@@ -89,17 +98,20 @@ An agent cannot make up a valid receipt. A receipt is only good if the matching 
 
 `policyHash` is the fingerprint of the policy a verdict used. The **ShipFence policy** page shows the short form of the fingerprint of the policy in effect, so the two can be compared. When a stored value is not valid, both are the fingerprint of the policy with the default in that value's place. The rule for that value still blocks, and that is part of the receipt.
 
-If the history store cannot be read or written, the verdict is returned as usual with `receipt: null` and the warning "This run was not recorded." A storage failure never changes a verdict and never produces a receipt.
+If the history store cannot be read or written, or does not answer within 3 seconds, the verdict is returned as usual with `receipt: null` and the warning "This run was not recorded." A storage failure never changes a verdict, never holds one up for long, and never produces a receipt.
 
 ## History
 
 History is a log of state changes, not of runs. On each evaluation ShipFence compares the gate's state with the newest record for that issue or project. The state is the verdict, raw verdict, score, each rule's status, reason and evidence ids, the override and the policy. If the state is the same, nothing is written and the existing receipt is returned. If it differs, one record is written. Opening the panel many times costs one storage read each and no writes.
 
-The History tab shows what changed between the two newest states: the verdict, each rule's status, evidence added and cleared, the score, an override starting or ending, and a policy change. Under it is the list of state changes with the time, the verdict, the score, which surface saw the state first and the short receipt.
+The History tab shows what changed between the two newest states: what was checked, the verdict, each rule's status, evidence added and cleared, the score, an override starting or ending, and a policy change. Under it is the list of state changes with the time, the verdict, the score, which surface saw the state first and the short receipt.
+
+An issue has one history. Its release and service come from the issue, so if the issue is moved to another release or service, the next state says "Scope changed" before anything else. A project or a release has a history only for runs with no service name, so one history is never a mix of different services.
 
 - **What is stored.** Issue keys, page ids, window ids, priorities, labels, status categories, fix version names, times, statuses, reason codes and the policy. No issue summary, page title, account id, approver name or override reason is stored in a run record.
-- **How much.** The newest 50 records per issue or project. Older ones are deleted when a new one is written. A record cited by an override audit comment is kept for good.
-- **Who can read it.** The panel returns history only to a viewer who can see the issue, checked as that viewer. The issue comes from the Forge context.
+- **How much.** The newest 50 records per issue, project or release. Older ones are deleted when a new one is written. A record cited by an override audit comment is kept for good. The storage key is made from a hash of the exact target, so two targets never share a key prefix.
+- **Two runs at once.** Two evaluations that see a new state at the same moment can each write a record. Both records are kept and both receipts are good. The History tab shows them as one state change.
+- **Who can read it.** The panel returns history only to a viewer who can see the issue, checked as that viewer. The issue comes from the Forge context. If Jira does not answer that check, nothing is returned and the tab says history could not be loaded. Evidence is listed by id, such as an issue key, as on every verdict. Summaries and titles are never stored, so they are never returned.
 - **Workflow validator.** A validator run leaves the moved issue out of its own gate, so it answers a different question. It is not written to history, and the panel's history never shows it.
 - **Rovo and MCP.** Both reach the same action handler, and the app has no reliable way to tell them apart. Both are recorded as `mcp`, shown as "Agent or MCP client".
 
@@ -117,8 +129,8 @@ The History tab shows what changed between the two newest states: the verdict, e
   - `receipt.js`: canonical JSON, the receipt fingerprint, the state, policy and input hashes, the reduced inputs, `diffRuns` and `reproduce`. Uses `node:crypto` and nothing else.
   - `panel.js`: what the gate screens show for a result: labels, card order, counts, times, the countdown and the lines of "what changed".
 - `src/policy/remedy.js`: fixed wording for refusal messages. Pure: no Forge imports.
-- `src/lib/gate.js`: `runGate` and `recordOverride`. The panel resolver and the MCP actions both call these. Both read Jira and Confluence as the app. `runGate` evaluates first, then records the run if its state is new.
-- `src/lib/history.js`: run records and the receipt index in Forge key-value storage, the 50-record limit, pinned records and the size guard on stored inputs.
+- `src/lib/gate.js`: `runGate` and `recordOverride`. The panel resolver and the MCP actions both call these. Both read Jira and Confluence as the app. `runGate` evaluates first, then records the run if its target exists and its state is new.
+- `src/lib/history.js`: run records and the receipt index in Forge key-value storage, the 50-record limit, pinned records, the size guard on stored inputs and the 3-second budget.
 - `src/lib/sources.js`: Jira and Confluence calls. Each returns `{ ok, items, error }` and does not throw.
 - `src/lib/store.js`: policy, policy change history and overrides in Forge key-value storage.
 - `src/resolvers/index.js`: the panel resolver: `evaluate`, `history` and `override`. It checks the viewer's access and permissions as the viewing user.
@@ -128,7 +140,7 @@ The History tab shows what changed between the two newest states: the verdict, e
 - `src/frontend/index.jsx`: the panel (UI Kit, native rendering). It calls the resolver and renders `GateDetail`.
 - `src/frontend/gate-detail.jsx`: `GateDetail`, the body of a gate screen: verdict, notices, override strip, rule cards, history, footer and the override form. It calls nothing itself.
 - `src/frontend/admin.jsx`: the ShipFence policy admin page (UI Kit, native rendering).
-- `test/`: 696 tests covering the engine, inputs, the audit comment, redaction, the presets, the MCP actions and panel resolver against a fake Atlassian site, the policy admin page (`test/admin.test.js`), the workflow validator (`test/validator.test.js`), receipts (`test/receipt.test.js`), gate history (`test/history.test.js`), what the panel shows (`test/panel.test.js`) and the panel rendered offline with stand-ins for the UI Kit components (`test/render.test.js`). `test/fixtures/` holds the results engine version 1 gave, which version 2 must still give. The same situations are run with history working, switched off and failing, and must give the same verdict each time.
+- `test/`: 747 tests covering the engine, inputs, the audit comment, redaction, the presets, the MCP actions and panel resolver against a fake Atlassian site, the policy admin page (`test/admin.test.js`), the workflow validator (`test/validator.test.js`), receipts (`test/receipt.test.js`), gate history (`test/history.test.js`), what the panel shows (`test/panel.test.js`) and the panel rendered offline with stand-ins for the UI Kit components (`test/render.test.js`). `test/fixtures/` holds the results engine version 1 gave, which version 2 must still give. The same situations are run with history working, switched off and failing, and must give the same verdict each time.
 - `scripts/lint-local.mjs`: offline lint and manifest check. `scripts/bundle-check.mjs`: offline build with the Forge CLI's bundler. `scripts/seed_demo.sh`: demo data.
 
 ## Setup
@@ -356,7 +368,9 @@ The `get-policy-rules` tool returns the policy with every key above, `version: 2
 - Receipts and history have not run on a live site yet. They are covered by offline tests against a fake key-value store, including its failures.
 - Nothing in this version looks a receipt up on request. Receipts are recorded, returned and shown.
 - Run records have no expiry. An issue or project that is never gated again keeps its records, up to the newest 50 and any that an override comment cites.
-- History lists states in the order they were written. Two evaluations that each record a change at the same moment can be listed in either order. The verdict is not affected.
+- History lists states in the order they were written. Two evaluations that each record a different change at the same moment can be listed in either order. The verdict is not affected.
+- If storage is slow, a run comes back without a receipt after 3 seconds. A write that was already under way can still land afterwards. The record is then in storage, and the next run with the same state returns its receipt.
+- A release gate asks Jira for the project's fix versions once more than a project gate does, to decide whether the run is recorded.
 - The workflow validator has not run on a live site yet. Whether Jira refuses the transition and shows the message as described, and what Jira does if the validator function cannot be reached or times out at the platform level, are not documented. Treat enforcement as best effort until confirmed.
 - On a transition shared by ordinary work, two or more open blockers hold each other back under the default policy (see "Enforce in a Jira workflow").
 

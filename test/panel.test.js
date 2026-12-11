@@ -13,6 +13,8 @@ import {
   countdown,
   countsLine,
   defaultHours,
+  displayText,
+  evidenceLabel,
   durationLabel,
   hourOptions,
   notRecorded,
@@ -29,8 +31,10 @@ import {
   topReason,
   unverifiedText,
   utcLabel,
+  utcTime,
   verdictView,
   viaLabel,
+  POLICY_LABELS,
   RULE_NAMES,
 } from '../src/policy/panel.js';
 
@@ -83,10 +87,13 @@ describe('rule cards', () => {
     assert.equal(runbook.status, 'WARN');
     assert.equal(ruleKind(runbook), 'unverified');
     assert.deepEqual(unverifiedText(runbook), { body: 'ShipFence could not read Confluence. Policy treats this as a warning, not a block.', error: 'Error: confluence returned HTTP 503' });
+    assert.equal(topReason(g, NOW), 'Could not verify Confluence. Policy treats this as a warning.');
   });
   test('could-not-verify text names the source in plain words and keeps the error apart', () => {
     const g = gate({ sources: down('jira', 'incidents') });
-    assert.match(unverifiedText(g.rules[0]).body, /^ShipFence could not read Jira issues, so it cannot say this check passes\. No override can cover this\./);
+    assert.equal(unverifiedText(g.rules[0]).body, 'ShipFence could not read Jira issues, so it cannot say this check passes. No override can cover this. Ask a Jira admin to check that ShipFence is installed for this site and can read Jira issues.');
+    // The advice names nothing this version does not have: there is no setup check to send anyone to.
+    for (const rule of g.rules.slice(0, 2)) assert.doesNotMatch(unverifiedText(rule).body, /setup|policy page/i);
     assert.match(unverifiedText(g.rules[1]).body, /could not read incidents,/);
     assert.equal(unverifiedText(g.rules[0]).error, 'Error: jira returned HTTP 503');
     assert.equal(unverifiedText({ status: 'BLOCK', code: 'SOURCE_UNAVAILABLE' }).error, null);
@@ -132,12 +139,66 @@ describe('the slab', () => {
     assert.equal(g.warnings.length, 3);
     assert.equal(countsLine(g), 'No failures, no warnings');
     assert.deepEqual(scopeNotes(g), ['scope note']);
-    assert.deepEqual(policyNotes(g), ['Invalid policy values ignored (defaults used): maxOpenBlockers.']);
+    assert.deepEqual(policyNotes(g), ['Invalid policy values ignored (defaults used): "Open blockers allowed".']);
   });
   test('the top reason is the worst rule, in the engine\'s words', () => {
-    assert.equal(topReason(gate(), NOW), 'All checks passed.');
-    assert.equal(topReason(gate({ issues: [BLOCKER] }), NOW), '1 open blocker issue(s); policy allows 0.');
-    assert.equal(topReason(gate({ docs: [{ ...DOC, lastUpdated: at(-60 * 24 * 45) }] }), NOW), 'Freshest runbook is stale: 45 day(s) old, limit 30 days.');
+    assert.equal(topReason(gate({ issues: [BLOCKER] }), NOW), '1 open blocker issue; policy allows 0.');
+    assert.equal(topReason(gate({ issues: [BLOCKER, { ...BLOCKER, key: 'SHIP-8' }] }), NOW), '2 open blocker issues; policy allows 0.');
+    assert.equal(topReason(gate({ docs: [{ ...DOC, lastUpdated: at(-60 * 24 * 45) }] }), NOW), 'Freshest runbook is stale: 45 days old, limit 30 days.');
+  });
+  test('a check that did not run did not pass: the top reason says how many were left out', () => {
+    // With the default policy the release rule is not checked, so "All checks passed." would be untrue.
+    assert.equal(topReason(gate(), NOW), 'All checks that ran passed. 1 not checked.');
+    assert.equal(topReason(gate({ policy: { checkIncidents: false } }), NOW), 'All checks that ran passed. 2 not checked.');
+    // Every rule ran: a release in scope and a limit set.
+    const all = gate({ releaseTag: 'v1', policy: { maxUnfinishedIssues: 5 } });
+    assert.ok(cardRules(all).every((r) => ruleKind(r) === 'pass'));
+    assert.equal(topReason(all, NOW), 'All checks passed.');
+    // The number is the count of "Not checked" cards on the screen.
+    for (const g of [gate(), gate({ policy: { checkIncidents: false } }), all]) {
+      const off = cardRules(g).filter((r) => ruleLozenge(r) === 'Not checked').length;
+      assert.equal(topReason(g, NOW).includes(`${off} not checked`), off > 0);
+    }
+  });
+  test('engine messages are shown with real plurals and the policy page\'s own labels; the engine strings are not changed', () => {
+    const cases = {
+      '1 open blocker issue(s); policy allows 0.': '1 open blocker issue; policy allows 0.',
+      '3 open blocker issue(s), within the allowance of 5.': '3 open blocker issues, within the allowance of 5.',
+      '1 active P1 incident(s) for service "payments".': '1 active P1 incident for service "payments".',
+      '2 active P2 incident(s).': '2 active P2 incidents.',
+      'Runbook found, 1 day(s) old.': 'Runbook found, 1 day old.',
+      'Freshest runbook is stale: 45 day(s) old, limit 30 days.': 'Freshest runbook is stale: 45 days old, limit 30 days.',
+      '0 unfinished issue(s) in release "v1", not counting SHIP-1, within the limit of 0.': '0 unfinished issues in release "v1", not counting SHIP-1, within the limit of 0.',
+      'The stored policy value for maxUnfinishedIssues is not valid, so this rule blocks. A Jira admin must correct it on the ShipFence policy page.':
+        'The stored policy value for "Unfinished issues allowed in a release" is not valid, so this rule blocks. A Jira admin must correct it on the ShipFence policy page.',
+      'Invalid policy values ignored (defaults used): maxStaleDocDays, failClosed.': 'Invalid policy values ignored (defaults used): "Runbook is stale after (days)", "Block when a source cannot be read".',
+      'No change freeze is active.': 'No change freeze is active.',
+    };
+    for (const [engine, shown] of Object.entries(cases)) assert.equal(displayText(engine), shown);
+    // A name the engine quoted is left alone, even when it looks like a setting or a count.
+    assert.equal(displayText('2 unfinished issue(s) in release "failClosed 3 thing(s)"; policy allows 0.'), '2 unfinished issues in release "failClosed 3 thing(s)"; policy allows 0.');
+    assert.equal(displayText(undefined), '');
+    // The real engine messages go through it, and the result keeps its own text.
+    const g = gate({ issues: [BLOCKER], policy: { maxUnfinishedIssues: 'x', maxOpenBlockers: -1 } });
+    assert.equal(g.rules[0].message, '1 open blocker issue(s); policy allows 0.');
+    assert.match(displayText(g.rules.find((r) => r.rule === 'RELEASE_SCOPE_COMPLETE').message), /for "Unfinished issues allowed in a release" is not valid/);
+    assert.deepEqual(policyNotes(g), ['Invalid policy values ignored (defaults used): "Open blockers allowed".']);
+  });
+  test('the labels are the policy page\'s labels, one for every setting', async () => {
+    const { DEFAULT_POLICY } = await import('../src/policy/defaults.js');
+    assert.deepEqual(Object.keys(POLICY_LABELS).sort(), Object.keys(DEFAULT_POLICY).sort());
+    const page = readFileSync(new URL('../src/frontend/admin.jsx', import.meta.url), 'utf8');
+    const onPage = Object.fromEntries([...page.matchAll(/\bkey: '([A-Za-z0-9]+)',\s+type: '[a-z]+',\s+label: '([^']+)'/g)].map((m) => [m[1], m[2]]));
+    onPage.freezeWindows = /const FIELD_LABELS = \{ freezeWindows: '([^']+)' \};/.exec(page)[1];
+    assert.deepEqual({ ...POLICY_LABELS }, onPage);
+  });
+  test('an evidence label keeps issue text exactly; only the age the engine adds to a page is reworded', () => {
+    assert.equal(evidenceLabel({ kind: 'page', id: '1', label: 'Runbook page (1 day(s) old)' }), 'Runbook page (1 day old)');
+    assert.equal(evidenceLabel({ kind: 'page', id: '1', label: 'Payments runbook (45 day(s) old)' }), 'Payments runbook (45 days old)');
+    assert.equal(evidenceLabel({ kind: 'page', id: '1', label: 'Runbook page (last-updated date unknown)' }), 'Runbook page (last-updated date unknown)');
+    assert.equal(evidenceLabel({ kind: 'issue', id: 'SHIP-7', label: 'SHIP-7: fix 2 thing(s) for failClosed (3 day(s) old)' }), 'SHIP-7: fix 2 thing(s) for failClosed (3 day(s) old)');
+    assert.equal(evidenceLabel({ kind: 'window', id: 'w', label: 'Holiday freeze (until 2026-12-12 00:00 UTC)' }), 'Holiday freeze (until 2026-12-12 00:00 UTC)');
+    assert.equal(evidenceLabel({ kind: 'issue', id: 'SHIP-7' }), 'SHIP-7');
   });
   test('an unreadable source outranks a failure, and is worded for a person', () => {
     assert.equal(topReason(gate({ issues: [BLOCKER], sources: down('confluence') }), NOW), 'Could not verify Confluence. The release is blocked until ShipFence can read it.');
@@ -164,6 +225,8 @@ describe('times', () => {
   test('UTC labels and relative times', () => {
     assert.equal(utcLabel('2026-12-10T18:00:30.000Z'), '2026-12-10 18:00 UTC');
     assert.equal(utcLabel('garbage'), '');
+    assert.equal(utcTime('2026-12-10T18:00:30.000Z'), '18:00 UTC');
+    assert.equal(utcTime('garbage'), '');
     assert.equal(relativeTime(at(0), NOW), 'just now');
     assert.equal(relativeTime(at(-0.9), NOW), 'just now');
     assert.equal(relativeTime(at(-3), NOW), '3 min ago');
@@ -317,6 +380,23 @@ describe('what changed', () => {
     assert.deepEqual(lines({ issues: [BLOCKER, { ...BLOCKER, key: 'SHIP-8' }] }, { issues: [BLOCKER] }), ['removed: Cleared: SHIP-8 (No open blockers).']);
     assert.deepEqual(lines({ issues: [BLOCKER] }, { issues: [BLOCKER], overrides: [OVERRIDE] }), ['verdict: Verdict changed from Blocked to Overridden.', 'override: Override started.']);
     assert.deepEqual(lines({ issues: [BLOCKER], overrides: [OVERRIDE] }, { issues: [BLOCKER] }), ['verdict: Verdict changed from Overridden to Blocked.', 'override: Override ended.']);
+  });
+  test('a change of what was checked comes first, because it explains the rest', () => {
+    const moved = (over, scopeOver) => {
+      const i = input(over);
+      return describeRun(evaluateGate(i), { scope: { ...scope, ...scopeOver }, input: i });
+    };
+    const incident = { key: 'OPS-1', severity: 'P1', services: ['payments'], statusCategory: 'new' };
+    const d = diffRuns(run({ incidents: [incident] }), moved({ incidents: [incident], serviceName: 'search' }, { serviceName: 'search' }));
+    assert.deepEqual(changeLines(d).map((l) => `${l.kind}: ${l.text}`), [
+      'scope: Scope changed: service payments to search.',
+      'verdict: Verdict changed from Blocked to Clear.',
+      'removed: Cleared: OPS-1 (No active incidents).',
+      'rule: No active incidents: Blocked to Pass.',
+      'score: Score 60 to 100.',
+    ]);
+    const release = diffRuns(run({}), moved({}, { releaseTag: 'v2.5.0' }));
+    assert.deepEqual(changeLines(release).map((l) => l.text), ['Scope changed: release none to v2.5.0.']);
   });
   test('a policy change and a reason change are named', () => {
     assert.deepEqual(lines({}, { policy: { maxStaleDocDays: 60 } }), ['policy: Policy changed.']);
