@@ -78,6 +78,16 @@ export async function savePolicy(candidate, { by, now = new Date() } = {}) {
   return { policy: clean, changes };
 }
 
+/**
+ * Replace the change freeze windows and nothing else. The rest of the candidate is the
+ * policy exactly as configured, not a normalised copy, so this save can never quietly
+ * replace another invalid stored value with its default: strict validation rejects the
+ * save and names that setting instead.
+ */
+export async function saveFreezeWindows(windows, { by, now = new Date() } = {}) {
+  return savePolicy({ ...(await loadStoredPolicy()), freezeWindows: windows }, { by, now });
+}
+
 /** Remove the stored policy: back to the SHIPFENCE_POLICY variable and the built-in defaults. */
 export async function resetPolicy({ by, now = new Date() } = {}) {
   const { policy: before } = normalizePolicy(await loadStoredPolicy());

@@ -16,8 +16,14 @@ import {
   normalizeSeverity,
   scoreFor,
   RULES,
+  evaluateFreeze,
+  evaluateReleaseScope,
+  NEVER_COVERABLE,
+  ENGINE_VERSION,
 } from '../src/policy/engine.js';
-import { normalizePolicy, DEFAULT_POLICY } from '../src/policy/defaults.js';
+import { readFileSync } from 'node:fs';
+import { normalizePolicy, DEFAULT_POLICY, LIMITS, FAIL_CLOSED_KEYS } from '../src/policy/defaults.js';
+import { V1_SITUATIONS, asVersion1 } from './fixtures/v1-situations.js';
 
 const NOW = '2026-12-10T12:00:00.000Z';
 const { policy: P } = normalizePolicy({});
@@ -340,7 +346,7 @@ describe('evaluateGate aggregate', () => {
     assert.equal(r.score, 100);
     assert.deepEqual(r.failedRules, []);
     assert.deepEqual(r.warnings, []);
-    assert.equal(r.rules.length, 4);
+    assert.equal(r.rules.length, 6);
   });
   test('security blocker: BLOCK, score 60, failed rule listed with evidence link', () => {
     const r = evaluateGate(cleanInput({ issues: [{ key: 'SHIP-7', summary: 'SQLi in login', priority: 'High', labels: ['security-critical'], statusCategory: 'To Do', url: 'https://x/browse/SHIP-7' }] }));
@@ -510,6 +516,401 @@ describe('override coverage: an override never excuses a new failure', () => {
   });
   test('every rule result carries a reason code', () => {
     const r = evaluateGate(cleanInput({ issues: [A1], docs: [] }));
-    assert.deepEqual(r.rules.map((x) => x.code), ['OPEN_BLOCKERS', 'OK', 'NO_RUNBOOK', 'OK']);
+    assert.deepEqual(r.rules.map((x) => x.code), ['OPEN_BLOCKERS', 'OK', 'NO_RUNBOOK', 'OK', 'RELEASE_SCOPE_NOT_CHECKED', 'OK']);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Engine version 2
+// ---------------------------------------------------------------------------
+const win = (id, from, to, name = `Freeze ${id}`) => ({ id, name, from, to });
+const HOLIDAY = win('holiday', '2026-12-10T12:00:00.000Z', '2026-12-12T00:00:00.000Z', 'Holiday freeze');
+const AUDIT = win('audit', '2026-12-10T00:00:00.000Z', '2026-12-11T00:00:00.000Z', 'Audit freeze');
+const freezeRule = (r) => r.rules.find((x) => x.rule === RULES.CHANGE_FREEZE);
+const scopeRule = (r) => r.rules.find((x) => x.rule === RULES.RELEASE_SCOPE_COMPLETE);
+const overrideRule = (r) => r.rules.find((x) => x.rule === RULES.OVERRIDE_CHECK);
+const cover = (covers) => ({ id: 'o2', target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', createdAt: hoursFromNow(-1), expiresAt: hoursFromNow(4), covers });
+
+describe('engine version 2 keeps every version 1 result', () => {
+  const golden = JSON.parse(readFileSync(new URL('./fixtures/engine-v1-results.json', import.meta.url), 'utf8'));
+  test('the stored version 1 results cover every situation', () => {
+    assert.deepEqual(Object.keys(golden), V1_SITUATIONS.map((s) => s.name));
+    assert.ok(V1_SITUATIONS.length >= 30);
+  });
+  for (const { name, input } of V1_SITUATIONS) {
+    test(`byte-identical: ${name}`, () => {
+      const now = evaluateGate(input);
+      assert.equal(JSON.stringify(asVersion1(now)), JSON.stringify(golden[name]));
+      // The two new rules add nothing to a default policy: they pass, with no evidence.
+      assert.deepEqual([freezeRule(now).status, freezeRule(now).code, freezeRule(now).evidence], ['PASS', 'OK', []]);
+      assert.deepEqual([scopeRule(now).status, scopeRule(now).code, scopeRule(now).evidence], ['PASS', 'RELEASE_SCOPE_NOT_CHECKED', []]);
+    });
+  }
+  test('rule order is fixed: blockers, incidents, runbook, freeze, release scope, override check', () => {
+    const order = ['NO_OPEN_BLOCKERS', 'NO_ACTIVE_INCIDENTS', 'RUNBOOK_FRESHNESS', 'CHANGE_FREEZE', 'RELEASE_SCOPE_COMPLETE', 'OVERRIDE_CHECK'];
+    assert.deepEqual(evaluateGate(cleanInput()).rules.map((x) => x.rule), order);
+    assert.deepEqual(Object.values(RULES), order);
+    assert.equal(ENGINE_VERSION, 2);
+  });
+  test('every evidence item says what it is', () => {
+    const r = evaluateGate(cleanInput({
+      releaseTag: 'v1',
+      policy: { freezeWindows: [HOLIDAY], maxUnfinishedIssues: 0 },
+      issues: [{ key: 'A-1', priority: 'Highest', fixVersions: ['v1'], statusCategory: 'new' }],
+      incidents: [{ key: 'OPS-1', severity: 'P1', services: ['payments'], statusCategory: 'new' }],
+    }));
+    assert.deepEqual(r.rules.map((x) => x.evidence.map((e) => e.kind)), [['issue'], ['issue'], ['page'], ['window'], ['issue'], []]);
+  });
+});
+
+describe('freeze window validation', () => {
+  const valid = (windows) => normalizePolicy({ freezeWindows: windows }).invalid.length === 0;
+  const many = (n) => Array.from({ length: n }, (_, i) => win(`w-${i}`, '2026-12-20T00:00:00Z', '2026-12-21T00:00:00Z'));
+
+  test('a valid list is kept, with instants stored in one spelling', () => {
+    const { policy, invalid, blocking } = normalizePolicy({ freezeWindows: [win('a', '2026-12-20T09:30Z', '2026-12-21T00:00:00Z', 'Holiday freeze')] });
+    assert.deepEqual(invalid, []);
+    assert.deepEqual(blocking, []);
+    assert.deepEqual(policy.freezeWindows, [{ id: 'a', name: 'Holiday freeze', from: '2026-12-20T09:30:00.000Z', to: '2026-12-21T00:00:00.000Z' }]);
+  });
+  test('the list may hold 20 windows and not 21', () => {
+    assert.equal(LIMITS.freezeWindows, 20);
+    assert.equal(valid(many(20)), true);
+    assert.equal(valid(many(21)), false);
+  });
+  test('duplicate ids are rejected', () => {
+    assert.equal(valid([win('a', '2026-12-20T00:00:00Z', '2026-12-21T00:00:00Z'), win('a', '2027-01-01T00:00:00Z', '2027-01-02T00:00:00Z')]), false);
+  });
+  test('from must be before to, and a window lasts 366 days at most', () => {
+    assert.equal(valid([win('a', '2026-12-20T00:00:00Z', '2026-12-20T00:00:00Z')]), false);
+    assert.equal(valid([win('a', '2026-12-21T00:00:00Z', '2026-12-20T00:00:00Z')]), false);
+    assert.equal(valid([win('a', '2026-01-01T00:00:00Z', '2027-01-02T00:00:00Z')]), true); // 366 days
+    assert.equal(valid([win('a', '2026-01-01T00:00:00Z', '2027-01-02T00:00:01Z')]), false);
+  });
+  test('times must be UTC instants: offsets, local times, bare dates and garbage are rejected', () => {
+    const ok = '2026-12-21T00:00:00Z';
+    for (const bad of ['2026-12-20T00:00:00+02:00', '2026-12-20T00:00:00', '2026-12-20', '2026-12-20 00:00:00Z', '2026-02-30T00:00:00Z', '2026-13-01T00:00:00Z', '2026-12-20T24:00:00Z', 'tomorrow', '', null, undefined, 1797724800000, new Date('2026-12-20T00:00:00Z'), ['2026-12-20T00:00:00Z']]) {
+      assert.equal(valid([win('a', bad, ok)]), false, `from ${String(bad)}`);
+      assert.equal(valid([win('a', '2026-01-01T00:00:00Z', bad)]), false, `to ${String(bad)}`);
+    }
+  });
+  test('ids and names are limited to their character sets and lengths', () => {
+    const w = (over) => [{ ...win('a', '2026-12-20T00:00:00Z', '2026-12-21T00:00:00Z'), ...over }];
+    for (const id of ['', 'A', 'has space', 'ünï', 'x'.repeat(33), 5, null]) assert.equal(valid(w({ id })), false, `id ${String(id)}`);
+    assert.equal(valid(w({ id: 'x'.repeat(32) })), true);
+    for (const name of ['', ' lead', 'semi;colon', '"quoted"', '<b>', 'x'.repeat(61), 7, null]) assert.equal(valid(w({ name })), false, `name ${String(name)}`);
+    assert.equal(valid(w({ name: 'Q4 audit - EU_west v2.1' })), true);
+    assert.equal(valid(w({ name: 'x'.repeat(60) })), true);
+  });
+  test('a window is exactly four fields: a missing or an extra one is rejected, never dropped', () => {
+    const base = win('a', '2026-12-20T00:00:00Z', '2026-12-21T00:00:00Z');
+    assert.equal(valid([{ ...base, effect: 'warn' }]), false);
+    assert.equal(valid([{ ...base, projectKeys: ['SHIP'] }]), false);
+    assert.equal(valid([{ id: 'a', name: 'A', from: base.from }]), false);
+    for (const bad of [null, 'a', 3, [[base]], [null], ['a'], { 0: base }]) assert.equal(valid(bad), false, JSON.stringify(bad));
+  });
+  test('the unfinished-work limit is null or a whole number from 0 to 1000', () => {
+    for (const ok of [null, 0, 1, 1000]) assert.deepEqual(normalizePolicy({ maxUnfinishedIssues: ok }).invalid, [], String(ok));
+    for (const bad of [-1, 1001, 1.5, '5', '', false, [], {}, NaN, Infinity, undefined]) {
+      assert.deepEqual(normalizePolicy({ maxUnfinishedIssues: bad }).invalid, ['maxUnfinishedIssues'], String(bad));
+    }
+  });
+  test('defaults leave both new rules off', () => {
+    assert.deepEqual(DEFAULT_POLICY.freezeWindows, []);
+    assert.equal(DEFAULT_POLICY.maxUnfinishedIssues, null);
+    assert.deepEqual([...FAIL_CLOSED_KEYS], ['freezeWindows', 'maxUnfinishedIssues']);
+  });
+  test('a returned policy holds copies of the windows', () => {
+    const stored = { freezeWindows: [win('a', '2026-12-20T00:00:00Z', '2026-12-21T00:00:00Z')] };
+    const { policy } = normalizePolicy(stored);
+    policy.freezeWindows[0].to = '2020-01-01T00:00:00.000Z';
+    policy.freezeWindows.push({});
+    assert.equal(stored.freezeWindows.length, 1);
+    assert.equal(stored.freezeWindows[0].to, '2026-12-21T00:00:00Z');
+  });
+});
+
+describe('Rule 4 CHANGE_FREEZE', () => {
+  const at = (now, windows) => evaluateGate(cleanInput({ now, policy: { freezeWindows: windows } }));
+  const W = win('w', '2026-12-20T00:00:00.000Z', '2026-12-22T00:00:00.000Z', 'Holiday freeze');
+
+  test('the start instant is inside the window', () => {
+    assert.equal(freezeRule(at('2026-12-19T23:59:59.999Z', [W])).status, 'PASS');
+    const r = at('2026-12-20T00:00:00.000Z', [W]);
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(freezeRule(r).code, 'FREEZE_ACTIVE');
+  });
+  test('the end instant is outside the window', () => {
+    assert.equal(freezeRule(at('2026-12-21T23:59:59.999Z', [W])).status, 'BLOCK');
+    const r = at('2026-12-22T00:00:00.000Z', [W]);
+    assert.equal(freezeRule(r).status, 'PASS');
+    assert.equal(r.verdict, 'PASS');
+    assert.equal(freezeRule(at('2026-12-22T00:00:00.001Z', [W])).status, 'PASS');
+  });
+  test('an active freeze blocks with the fixed penalty and names the window and its end in UTC', () => {
+    const r = at('2026-12-20T10:00:00.000Z', [W]);
+    assert.equal(r.score, 60);
+    assert.deepEqual(r.failedRules, [{ rule: 'CHANGE_FREEZE', message: 'Change freeze "Holiday freeze" is active until 2026-12-22 00:00 UTC.' }]);
+    assert.deepEqual(freezeRule(r).evidence, [{ kind: 'window', id: 'w', safeLabel: 'w', label: 'Holiday freeze (until 2026-12-22 00:00 UTC)', url: null }]);
+    assert.deepEqual(r.evidenceLinks.filter((l) => l.rule === 'CHANGE_FREEZE'), []); // a window has no link
+  });
+  test('two overlapping windows: one evidence item each, in id order whatever the stored order', () => {
+    const r = evaluateGate(cleanInput({ policy: { freezeWindows: [HOLIDAY, AUDIT] } }));
+    assert.deepEqual(freezeRule(r).evidence.map((e) => e.id), ['audit', 'holiday']);
+    assert.match(freezeRule(r).message, /^2 change freezes are active: "Audit freeze" until 2026-12-11 00:00 UTC; "Holiday freeze" until 2026-12-12 00:00 UTC\.$/);
+    assert.equal(r.score, 60); // one rule, one penalty
+  });
+  test('only active windows are evidence: ended and upcoming ones are not', () => {
+    const ended = win('ended', '2026-12-01T00:00:00Z', '2026-12-02T00:00:00Z');
+    const later = win('later', '2027-03-01T00:00:00Z', '2027-03-02T00:00:00Z');
+    const r = evaluateGate(cleanInput({ policy: { freezeWindows: [ended, HOLIDAY, later] } }));
+    assert.deepEqual(freezeRule(r).evidence.map((e) => e.id), ['holiday']);
+  });
+  test('no active window passes; the message names the next window only if it starts within 7 days', () => {
+    const soon = win('soon', '2026-12-17T12:00:00.000Z', '2026-12-18T00:00:00Z', 'Launch freeze');
+    const sooner = win('sooner', '2026-12-11T00:00:00Z', '2026-12-11T06:00:00Z', 'Audit freeze');
+    const far = win('far', '2026-12-17T12:00:00.001Z', '2026-12-18T00:00:00Z');
+    assert.equal(freezeRule(evaluateGate(cleanInput())).message, 'No change freeze is active.');
+    assert.equal(freezeRule(evaluateGate(cleanInput({ policy: { freezeWindows: [far] } }))).message, 'No change freeze is active.');
+    assert.equal(freezeRule(evaluateGate(cleanInput({ policy: { freezeWindows: [soon] } }))).message, 'No change freeze is active. Next: "Launch freeze" starts 2026-12-17 12:00 UTC.');
+    const r = evaluateGate(cleanInput({ policy: { freezeWindows: [soon, far, sooner] } }));
+    assert.match(freezeRule(r).message, /Next: "Audit freeze" starts 2026-12-11 00:00 UTC\.$/);
+    assert.equal(r.verdict, 'PASS');
+    assert.equal(r.score, 100);
+  });
+  test('the caller supplies the clock: the same policy gives a different answer at a different now', () => {
+    assert.equal(at('2026-12-20T10:00:00.000Z', [W]).verdict, 'BLOCK');
+    assert.equal(at('2026-12-23T10:00:00.000Z', [W]).verdict, 'PASS');
+    assert.equal(at(new Date('2026-12-20T10:00:00.000Z'), [W]).verdict, 'BLOCK');
+    assert.equal(at(Date.parse('2026-12-20T10:00:00.000Z'), [W]).verdict, 'BLOCK');
+  });
+  test('called directly with raw windows that cannot be read, the rule blocks instead of reading them as inactive', () => {
+    for (const windows of [[{ id: 'a', name: 'A', from: 'soon', to: 'later' }], [null], 'none', undefined]) {
+      const r = evaluateFreeze({ freezeWindows: windows }, NOW);
+      assert.deepEqual([r.status, r.code], ['BLOCK', 'POLICY_INVALID'], JSON.stringify(windows));
+    }
+  });
+});
+
+describe('CHANGE_FREEZE and overrides', () => {
+  const COVER_HOLIDAY = [{ rule: 'CHANGE_FREEZE', code: 'FREEZE_ACTIVE', ids: ['holiday'] }];
+
+  test('an active freeze can be overridden: coverage is bound to the window ids', () => {
+    const blocked = evaluateGate(cleanInput({ policy: { freezeWindows: [HOLIDAY] } }));
+    assert.equal(blocked.canOverride, true);
+    assert.deepEqual(coverageFor(blocked.rules), COVER_HOLIDAY);
+    const r = evaluateGate(cleanInput({ policy: { freezeWindows: [HOLIDAY] }, overrides: [cover(COVER_HOLIDAY)] }));
+    assert.equal(r.verdictLabel, 'PASS (OVERRIDDEN)');
+    assert.equal(r.rawVerdict, 'BLOCK');
+    assert.equal(r.canOverride, false);
+  });
+  test('an override for window A does not cover window B', () => {
+    const onlyB = evaluateGate(cleanInput({ policy: { freezeWindows: [AUDIT] }, overrides: [cover(COVER_HOLIDAY)] }));
+    assert.equal(onlyB.verdict, 'BLOCK');
+    assert.equal(onlyB.override, null);
+    assert.match(overrideRule(onlyB).message, /does not cover/);
+    const both = evaluateGate(cleanInput({ policy: { freezeWindows: [HOLIDAY, AUDIT] }, overrides: [cover(COVER_HOLIDAY)] }));
+    assert.equal(both.verdict, 'BLOCK');
+    assert.equal(both.canOverride, true); // a new override, for both windows, can be recorded
+  });
+  test('an override for both windows still covers when one of them ends', () => {
+    const covers = [{ rule: 'CHANGE_FREEZE', code: 'FREEZE_ACTIVE', ids: ['audit', 'holiday'] }];
+    assert.equal(evaluateGate(cleanInput({ policy: { freezeWindows: [HOLIDAY, AUDIT] }, overrides: [cover(covers)] })).verdictLabel, 'PASS (OVERRIDDEN)');
+    assert.equal(evaluateGate(cleanInput({ policy: { freezeWindows: [HOLIDAY] }, overrides: [cover(covers)] })).verdictLabel, 'PASS (OVERRIDDEN)');
+  });
+  test('a freeze override excuses nothing else: a blocker still blocks', () => {
+    const r = evaluateGate(cleanInput({ policy: { freezeWindows: [HOLIDAY] }, issues: [{ key: 'A-1', priority: 'Highest', statusCategory: 'new' }], overrides: [cover(COVER_HOLIDAY)] }));
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(r.score, 20);
+  });
+  test('a blocker override does not excuse a freeze, even when an issue key equals nothing in it', () => {
+    const covers = [{ rule: 'NO_OPEN_BLOCKERS', code: 'OPEN_BLOCKERS', ids: ['holiday'] }, { rule: 'CHANGE_FREEZE', code: 'OPEN_BLOCKERS', ids: ['holiday'] }];
+    assert.equal(evaluateGate(cleanInput({ policy: { freezeWindows: [HOLIDAY] }, overrides: [cover(covers)] })).verdict, 'BLOCK');
+  });
+});
+
+describe('Rule 5 RELEASE_SCOPE_COMPLETE', () => {
+  const inV1 = (key, over = {}) => ({ key, summary: `${key} summary`, priority: 'Medium', labels: [], fixVersions: ['v1'], statusCategory: 'new', url: `https://x/browse/${key}`, ...over });
+  const run = (limit, issues, over = {}) => evaluateGate(cleanInput({ releaseTag: 'v1', policy: { maxUnfinishedIssues: limit }, issues, ...over }));
+
+  test('rule off (the default): not checked, with its own code, whatever is open', () => {
+    const r = evaluateGate(cleanInput({ releaseTag: 'v1', issues: [inV1('A-1'), inV1('A-2')] }));
+    assert.deepEqual([scopeRule(r).status, scopeRule(r).code], ['PASS', 'RELEASE_SCOPE_NOT_CHECKED']);
+    assert.match(scopeRule(r).message, /^Not checked: no unfinished-work limit is set/);
+    assert.equal(r.verdict, 'PASS');
+  });
+  test('no release in scope: not checked, even with a limit of 0', () => {
+    const r = evaluateGate(cleanInput({ policy: { maxUnfinishedIssues: 0 }, issues: [inV1('A-1')] }));
+    assert.deepEqual([scopeRule(r).status, scopeRule(r).code], ['PASS', 'RELEASE_SCOPE_NOT_CHECKED']);
+    assert.match(scopeRule(r).message, /^Not checked: this gate has no release in scope/);
+    for (const releaseTag of [null, undefined, '']) {
+      assert.equal(scopeRule(evaluateGate(cleanInput({ releaseTag, policy: { maxUnfinishedIssues: 0 }, issues: [inV1('A-1')] }))).code, 'RELEASE_SCOPE_NOT_CHECKED');
+    }
+  });
+  test('over the limit blocks, with the issue keys as evidence', () => {
+    const r = run(1, [inV1('A-2'), inV1('A-1')]);
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(r.score, 60);
+    assert.deepEqual([scopeRule(r).status, scopeRule(r).code], ['BLOCK', 'UNFINISHED_WORK']);
+    assert.equal(scopeRule(r).message, '2 unfinished issue(s) in release "v1"; policy allows 1.');
+    assert.deepEqual(scopeRule(r).evidence.map((e) => [e.kind, e.id, e.safeLabel, e.label]), [
+      ['issue', 'A-1', 'A-1', 'A-1: A-1 summary'],
+      ['issue', 'A-2', 'A-2', 'A-2: A-2 summary'],
+    ]);
+  });
+  test('at the limit passes; one more blocks', () => {
+    assert.equal(scopeRule(run(2, [inV1('A-1'), inV1('A-2')])).status, 'PASS');
+    assert.equal(scopeRule(run(2, [inV1('A-1'), inV1('A-2')])).code, 'OK');
+    assert.equal(scopeRule(run(2, [inV1('A-1'), inV1('A-2'), inV1('A-3')])).status, 'BLOCK');
+    assert.equal(scopeRule(run(0, [])).status, 'PASS');
+    assert.equal(scopeRule(run(0, [inV1('A-1')])).status, 'BLOCK');
+  });
+  test('counts only issues that carry the fix version: linked-only issues do not count', () => {
+    const linkedOnly = inV1('OTHER-9', { fixVersions: [] });
+    const otherRelease = inV1('A-7', { fixVersions: ['v2'] });
+    const noField = { key: 'A-8', statusCategory: 'new' };
+    const r = run(1, [inV1('A-1'), linkedOnly, otherRelease, noField]);
+    assert.equal(scopeRule(r).status, 'PASS');
+    assert.equal(scopeRule(r).message, '1 unfinished issue(s) in release "v1", within the limit of 1.');
+    assert.deepEqual(scopeRule(run(0, [inV1('A-1'), linkedOnly, otherRelease, noField])).evidence.map((e) => e.id), ['A-1']);
+  });
+  test('finished issues do not count; an issue in several releases does; the name match ignores case', () => {
+    const r = run(0, [inV1('A-1', { statusCategory: 'done' }), inV1('A-2', { fixVersions: ['v0', 'V1 '] })]);
+    assert.deepEqual(scopeRule(r).evidence.map((e) => e.id), ['A-2']);
+    assert.equal(scopeRule(run(0, [inV1('A-1', { statusCategory: 'Done' })])).status, 'PASS');
+  });
+  test('a blocker in the release counts for both rules', () => {
+    const r = run(0, [inV1('A-1', { priority: 'Highest' })]);
+    assert.deepEqual(r.failedRules.map((f) => f.rule), ['NO_OPEN_BLOCKERS', 'RELEASE_SCOPE_COMPLETE']);
+    assert.equal(r.score, 20);
+    assert.deepEqual(r.evidenceLinks.map((l) => l.url), ['https://x/browse/A-1', 'https://x/wiki/1']); // the issue is linked once
+  });
+  test('if Jira could not be read, the count is not trusted: could not verify', () => {
+    const closed = run(5, [], { sources: { jira: { ok: false, error: '503' } } });
+    assert.deepEqual([scopeRule(closed).status, scopeRule(closed).code], ['BLOCK', 'SOURCE_UNAVAILABLE']);
+    assert.equal(closed.canOverride, false);
+    const open = evaluateGate(cleanInput({ releaseTag: 'v1', policy: { maxUnfinishedIssues: 5, failClosed: false }, sources: { jira: { ok: false } } }));
+    assert.deepEqual([scopeRule(open).status, scopeRule(open).code], ['WARN', 'SOURCE_UNAVAILABLE']);
+    // With the rule off there is nothing to verify, so nothing new is reported.
+    assert.equal(scopeRule(evaluateGate(cleanInput({ releaseTag: 'v1', sources: { jira: { ok: false } } }))).code, 'RELEASE_SCOPE_NOT_CHECKED');
+  });
+  test('an override covers the issues open when it was approved; one more unfinished issue blocks again', () => {
+    const covers = [{ rule: 'RELEASE_SCOPE_COMPLETE', code: 'UNFINISHED_WORK', ids: ['A-1', 'A-2'] }];
+    assert.deepEqual(coverageFor(run(0, [inV1('A-2'), inV1('A-1')]).rules), covers);
+    assert.equal(run(0, [inV1('A-1'), inV1('A-2')], { overrides: [cover(covers)] }).verdictLabel, 'PASS (OVERRIDDEN)');
+    assert.equal(run(0, [inV1('A-1')], { overrides: [cover(covers)] }).verdictLabel, 'PASS (OVERRIDDEN)');
+    assert.equal(run(0, [inV1('A-1'), inV1('A-2'), inV1('A-3')], { overrides: [cover(covers)] }).verdict, 'BLOCK');
+  });
+  test('called directly, the rule reads the same way', () => {
+    const { policy } = normalizePolicy({ maxUnfinishedIssues: 0 });
+    assert.equal(evaluateReleaseScope([inV1('A-1')], policy, 'v1').code, 'UNFINISHED_WORK');
+    assert.equal(evaluateReleaseScope([inV1('A-1')], policy, null).code, 'RELEASE_SCOPE_NOT_CHECKED');
+    assert.equal(evaluateReleaseScope([inV1('A-1')], policy, 'v1', {}, true).code, 'POLICY_INVALID');
+    // Raw data that is not a count never reads as "within the limit".
+    for (const limit of [undefined, '0', -1, 1.5, NaN]) assert.equal(evaluateReleaseScope([inV1('A-1')], { maxUnfinishedIssues: limit }, 'v1').code, 'POLICY_INVALID', String(limit));
+  });
+});
+
+describe('an invalid stored value for a new key blocks: POLICY_INVALID', () => {
+  const BAD_WINDOWS = [[{ id: 'a', name: 'A', from: 'soon', to: 'later' }], 'none', null, 5, [{ id: 'a' }], [win('a', '2026-12-21T00:00:00Z', '2026-12-20T00:00:00Z')]];
+  const BAD_LIMITS = ['5', -1, 1001, 1.5, false, [], {}];
+  const ANY_COVER = [
+    { rule: 'CHANGE_FREEZE', code: 'POLICY_INVALID', ids: [] },
+    { rule: 'RELEASE_SCOPE_COMPLETE', code: 'POLICY_INVALID', ids: [] },
+    { rule: 'CHANGE_FREEZE', code: 'FREEZE_ACTIVE', ids: ['a'] },
+  ];
+
+  test('invalid freezeWindows: BLOCK, POLICY_INVALID, not coverable', () => {
+    for (const freezeWindows of BAD_WINDOWS) {
+      const r = evaluateGate(cleanInput({ policy: { freezeWindows }, overrides: [cover(ANY_COVER)] }));
+      const label = JSON.stringify(freezeWindows);
+      assert.equal(r.verdict, 'BLOCK', label);
+      assert.equal(r.verdictLabel, 'BLOCK', label);
+      assert.equal(r.score, 60, label);
+      assert.deepEqual([freezeRule(r).status, freezeRule(r).code, freezeRule(r).evidence], ['BLOCK', 'POLICY_INVALID', []], label);
+      assert.equal(r.override, null, label);
+      assert.equal(r.canOverride, false, label);
+      assert.deepEqual(coverageFor(r.rules), [], label);
+      assert.match(overrideRule(r).message, /stored policy value is not valid\. Overrides never cover that/, label);
+      assert.deepEqual(r.failedRules.map((f) => f.rule), ['CHANGE_FREEZE'], label);
+    }
+  });
+  test('invalid maxUnfinishedIssues: BLOCK, POLICY_INVALID, not coverable, with or without a release in scope', () => {
+    for (const maxUnfinishedIssues of BAD_LIMITS) {
+      for (const releaseTag of ['v1', null]) {
+        const r = evaluateGate(cleanInput({ releaseTag, policy: { maxUnfinishedIssues }, overrides: [cover(ANY_COVER)] }));
+        const label = `${JSON.stringify(maxUnfinishedIssues)} ${releaseTag}`;
+        assert.equal(r.verdict, 'BLOCK', label);
+        assert.deepEqual([scopeRule(r).status, scopeRule(r).code], ['BLOCK', 'POLICY_INVALID'], label);
+        assert.equal(r.override, null, label);
+        assert.equal(r.canOverride, false, label);
+        assert.deepEqual(coverageFor(r.rules), [], label);
+      }
+    }
+  });
+  test('it blocks even when policy says an unreadable source only warns, and when overrides are off', () => {
+    const r = evaluateGate(cleanInput({ policy: { freezeWindows: 'none', maxUnfinishedIssues: 'x', failClosed: false, allowOverrides: false } }));
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(r.score, 20);
+    assert.deepEqual(r.failedRules.map((f) => f.rule), ['CHANGE_FREEZE', 'RELEASE_SCOPE_COMPLETE']);
+    assert.match(r.failedRules[0].message, /freezeWindows is not valid/);
+    assert.match(r.failedRules[1].message, /maxUnfinishedIssues is not valid/);
+  });
+  test('an override cannot be built for it, and one for a real failure does not excuse it', () => {
+    const r = evaluateGate(cleanInput({ policy: { maxUnfinishedIssues: 'x' } }));
+    assert.throws(() => buildOverride({ target: 'SHIP-1', approver: 'Ana', reason: 'CAB approved hotfix', expiresHours: 1, now: NOW, id: 'x', covers: coverageFor(r.rules) }), /nothing to override/);
+    const A1 = { key: 'A-1', priority: 'Highest', statusCategory: 'new' };
+    const withBlocker = evaluateGate(cleanInput({ issues: [A1], policy: { maxUnfinishedIssues: 'x' }, overrides: [cover([{ rule: 'NO_OPEN_BLOCKERS', code: 'OPEN_BLOCKERS', ids: ['A-1'] }])] }));
+    assert.equal(withBlocker.verdict, 'BLOCK');
+    assert.equal(withBlocker.canOverride, false);
+    assert.deepEqual(coverageFor(withBlocker.rules), [{ rule: 'NO_OPEN_BLOCKERS', code: 'OPEN_BLOCKERS', ids: ['A-1'] }]);
+  });
+  test('the "defaults used" warning names only keys that do fall back to a default', () => {
+    const r = evaluateGate(cleanInput({ policy: { freezeWindows: 'none', maxStaleDocDays: 0 } }));
+    assert.deepEqual(r.warnings, [{ rule: 'POLICY_CONFIG', message: 'Invalid policy values ignored (defaults used): maxStaleDocDays.' }]);
+    assert.deepEqual(evaluateGate(cleanInput({ policy: { freezeWindows: 'none' } })).warnings, []);
+  });
+  test('normalizePolicy reports the blocking keys separately', () => {
+    const { invalid, blocking, policy } = normalizePolicy({ freezeWindows: 'none', maxUnfinishedIssues: -1, maxOpenBlockers: -1 });
+    assert.deepEqual(invalid.sort(), ['freezeWindows', 'maxOpenBlockers', 'maxUnfinishedIssues']);
+    assert.deepEqual(blocking, ['freezeWindows', 'maxUnfinishedIssues']);
+    assert.deepEqual(policy.freezeWindows, []);
+    assert.equal(policy.maxUnfinishedIssues, null);
+  });
+});
+
+describe('canOverride is decided once, by the engine', () => {
+  const A1 = { key: 'A-1', priority: 'Highest', statusCategory: 'new' };
+  const COVER = [{ rule: 'NO_OPEN_BLOCKERS', code: 'OPEN_BLOCKERS', ids: ['A-1'] }];
+
+  test('the never-coverable reasons are an unreadable source and an invalid policy value', () => {
+    assert.deepEqual([...NEVER_COVERABLE], ['SOURCE_UNAVAILABLE', 'POLICY_INVALID']);
+    assert.ok(Object.isFrozen(NEVER_COVERABLE));
+  });
+  test('true only for a blocked gate whose every blocking reason is coverable', () => {
+    const cases = [
+      ['clean', cleanInput(), false],
+      ['warn only', cleanInput({ docs: [{ id: 'd', title: 'rb', lastUpdated: daysAgo(45) }] }), false],
+      ['blocker', cleanInput({ issues: [A1] }), true],
+      ['no runbook', cleanInput({ docs: [] }), true],
+      ['freeze', cleanInput({ policy: { freezeWindows: [HOLIDAY] } }), true],
+      ['blocker, overrides off', cleanInput({ issues: [A1], policy: { allowOverrides: false } }), false],
+      ['blocker, already overridden', cleanInput({ issues: [A1], overrides: [cover(COVER)] }), false],
+      ['unreadable source', cleanInput({ sources: { confluence: { ok: false } } }), false],
+      ['blocker and an unreadable source', cleanInput({ issues: [A1], sources: { confluence: { ok: false } } }), false],
+      ['unreadable source that only warns', cleanInput({ sources: { confluence: { ok: false } }, policy: { failClosed: false } }), false],
+      ['blocker, and an unreadable source that only warns', cleanInput({ issues: [A1], sources: { confluence: { ok: false } }, policy: { failClosed: false } }), true],
+      ['invalid policy value', cleanInput({ policy: { freezeWindows: 'none' } }), false],
+      ['blocker and an invalid policy value', cleanInput({ issues: [A1], policy: { maxUnfinishedIssues: 'x' } }), false],
+    ];
+    for (const [name, input, expected] of cases) assert.equal(evaluateGate(input).canOverride, expected, name);
+  });
+  test('canOverride agrees with coverageFor: true exactly when a full override could be built', () => {
+    for (const { name, input } of V1_SITUATIONS) {
+      const r = evaluateGate(input);
+      const blocking = r.rules.filter((x) => x.status === 'BLOCK');
+      const buildable = r.rawVerdict === 'BLOCK' && !r.override && r.policy.allowOverrides && coverageFor(r.rules).length === blocking.length;
+      assert.equal(r.canOverride, buildable, name);
+    }
   });
 });

@@ -9,7 +9,7 @@ import { blockerJql, incidentJql, runbookCql } from '../policy/inputs.js';
 
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
-const ISSUE_FIELDS = ['summary', 'priority', 'labels', 'status', 'components'];
+const ISSUE_FIELDS = ['summary', 'priority', 'labels', 'status', 'components', 'fixVersions'];
 const JSON_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' };
 
 // An error whose message is written here and is safe to show a caller. Anything else that
@@ -64,6 +64,7 @@ function toIssue(raw, baseUrl) {
     priority: f.priority?.name || null,
     labels: f.labels || [],
     components: (f.components || []).map((c) => c.name),
+    fixVersions: (f.fixVersions || []).map((v) => v?.name).filter((n) => typeof n === 'string'),
     statusCategory: f.status?.statusCategory?.key || null,
     url: baseUrl ? `${baseUrl}/browse/${raw.key}` : null,
   };

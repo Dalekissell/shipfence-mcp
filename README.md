@@ -2,7 +2,7 @@
 
 ShipFence MCP is an Atlassian Forge app for Jira, Jira Service Management and Confluence. It decides whether a release is ready to ship. It returns PASS, WARN or BLOCK with a score, the failing rules and links to the evidence.
 
-For one Jira issue or project, ShipFence reads three things: open blocker issues, active incidents for the service, and the rollback runbook in Confluence. It shows the verdict in a Jira issue panel, with one line saying what was checked, and can refuse a Jira workflow transition while a release is blocked. It also exposes the same check as a Rovo MCP server, so Claude Code and other MCP clients can ask for a verdict before they open a pull request, merge, or deploy. The same check is available as a Rovo agent in Rovo chat.
+For one Jira issue or project, ShipFence reads three things: open blocker issues, active incidents for the service, and the rollback runbook in Confluence. It also checks the site's change freeze windows and, when a limit is set, unfinished work in the release. It shows the verdict in a Jira issue panel, with one line saying what was checked, and can refuse a Jira workflow transition while a release is blocked. It also exposes the same check as a Rovo MCP server, so Claude Code and other MCP clients can ask for a verdict before they open a pull request, merge, or deploy. The same check is available as a Rovo agent in Rovo chat.
 
 Entered in Atlassian Codegeist 2026, category Apps for Software Teams, with the bonus for Best App with Atlassian MCP.
 
@@ -19,21 +19,29 @@ The policy engine (`src/policy`) is pure code. It makes no network calls and rea
 | NO_OPEN_BLOCKERS | Open blocker issues exceed `maxOpenBlockers` (default 0). | Open blockers are within a non-zero `maxOpenBlockers` allowance. |
 | NO_ACTIVE_INCIDENTS | An active P1 exists and `blockOnActiveP1` is true (default). | An active P2 exists and `warnOnActiveP2` is true (default). Or a P1 exists and `blockOnActiveP1` is false. |
 | RUNBOOK_FRESHNESS | No rollback runbook is found and `requireRollbackRunbook` is true (default). | The freshest runbook is older than `maxStaleDocDays` (default 30). |
+| CHANGE_FREEZE | A change freeze window in `freezeWindows` is active. | Never. |
+| RELEASE_SCOPE_COMPLETE | Open issues in the release exceed `maxUnfinishedIssues`. Off by default. | Never. |
 | OVERRIDE_CHECK | Never. It does not block. | Never. A valid override changes the verdict to PASS (see below). |
+
+The rules always run in this order, and the result lists them in this order.
 
 What the rules read:
 
 - **Blockers.** Open issues (status category not Done) whose priority is in `blockerPriorities` (default Highest, Blocker), or that carry a label in `blockerLabels` (default `security-critical`). The search covers the project. With a release tag, only issues with that fix version count. With an issue key, issues linked to it also count, whatever their project or fix version.
 - **Incidents.** Open issues whose issue type is named in `incidentIssueTypes` (default `Incident` and `[System] Incident`, the Jira Service Management names) and whose labels or components match the service name, or `service:<name>`. The Jira Service Management "Affected services" field is not read. If no such issue type exists on the site, the gate cannot tell a site without incidents from a misspelt type name, so the rule never passes silently. It returns WARN with code `NO_INCIDENT_TYPE`. If `incidentProjectKeys` is set, it is treated as an unreadable source and fails closed. On a site that has no incident issue type, an admin turns the incident check off on the ShipFence policy page (`checkIncidents`). The rule then passes with code `INCIDENT_CHECK_OFF` and says it was not checked. Severity comes from labels p1 to p4, sev1 to sev4, sev-1 or severity-1 (case-insensitive). Without such a label, priority sets it: Highest, Blocker and Critical are P1, High is P2, Medium is P3, Low and Lowest are P4.
 - **Runbooks.** Confluence pages with the label `runbook` or `rollback`, or a title containing "runbook" or "rollback", that match the service name. The freshest page counts.
+- **Change freezes.** The windows in `freezeWindows`. Each has a name, a start and an end. All times are UTC. A window is active from its start up to, but not including, its end. While one is active, every gate on the site returns BLOCK with code `FREEZE_ACTIVE` and names the window and its end time. With no active window the rule passes, and its message names the next window if one starts within 7 days. Windows apply to the whole site and do not repeat.
+- **Release scope.** Only when the gate has a release and `maxUnfinishedIssues` is set. It counts open issues that carry the release's fix version. Issues that are in scope only because they are linked to the gated issue do not count. The gated issue itself counts while it is open, so a limit of 0 blocks an issue gate until that issue is Done. Over the limit is BLOCK with code `UNFINISHED_WORK`. With no limit set, or no release in scope, the rule passes with code `RELEASE_SCOPE_NOT_CHECKED` and says it was not checked. It uses the issues the blocker search already returned, so it adds no Jira call.
 
 Fail closed: if Jira, the incident search or Confluence cannot be read, that rule returns BLOCK with the message "Could not verify". If `failClosed` is false, the rule returns WARN instead. Each Jira search reads every match, up to 1,000 issues. A search with more than 1,000 matches counts as unreadable, because a partial read could hide a blocker. Set a release tag, or `incidentProjectKeys`, to narrow it.
+
+An invalid stored value for `freezeWindows` or `maxUnfinishedIssues` also fails closed. For every other setting the default is the strict value, so an invalid value falls back to it. For these two the default is "off", so falling back would switch a rule off without notice. Instead that rule returns BLOCK with code `POLICY_INVALID`, whatever `failClosed` says, until an admin saves a valid value. Saving on the policy page is strict, so this can only come from the `SHIPFENCE_POLICY` variable or damaged storage.
 
 **Scope.** For an issue, the release tag is its first fix version. The service is its first `service:<name>` label, or else its first component. The issue's own values are always used. A caller-supplied `releaseTag` or `serviceName` is ignored for an issue. If it differs from the issue's value, the result carries a `SCOPE` warning. An issue with no fix version is checked against all open issues in the project. If the gated issue cannot be read, the gate is blocked. A caller-supplied `releaseTag` or `serviceName` applies to project-level gates only, where the caller gives a project key and no issue key. The scope that was checked is returned with every verdict.
 
 With no service name, any active P1 or P2 incident counts and any runbook page satisfies the runbook rule. Give the issue a `service:<name>` label or a component to scope both.
 
-**Score.** 100 minus 40 for each BLOCK rule and 15 for each WARN rule, clamped to 0 to 100. Only the three rules above score. OVERRIDE_CHECK never does.
+**Score.** 100 minus 40 for each BLOCK rule and 15 for each WARN rule, clamped to 0 to 100. Every rule except OVERRIDE_CHECK scores. With the default policy the two newer rules pass, so scores are the same as before they existed.
 
 **Verdict.** BLOCK if any rule blocks. Otherwise WARN if any rule warns. Otherwise PASS.
 
@@ -41,18 +49,23 @@ With no service name, any active P1 or P2 incident counts and any runbook page s
 
 An override covers only the failures that blocked the gate when it was recorded: the same rule, for the same reason, with no new evidence. It is stored with that list. If a second blocker is opened, a P1 incident starts, or a source that was unreadable comes back and shows a real blocker, the gate blocks again and a new override is needed. An override cannot be recorded on a gate that is not blocked.
 
-An unreadable source can never be overridden. Nobody can accept a risk they cannot see, and such an override would also excuse every later outage. Whether an unreadable source blocks at all is the `failClosed` policy setting. The Jira panel does not offer the override form when a source could not be read and blocks the gate, or when `allowOverrides` is off.
+An active change freeze can be overridden, so an emergency fix during a freeze is an audited exception. The override is bound to the ids of the windows that were active. A different window blocks again. An override for unfinished work is bound to the issue keys, so one more unfinished issue blocks again.
+
+An unreadable source can never be overridden. Nobody can accept a risk they cannot see, and such an override would also excuse every later outage. Whether an unreadable source blocks at all is the `failClosed` policy setting. An invalid stored policy value (`POLICY_INVALID`) can never be overridden either. It is fixed on the policy page.
+
+The engine decides this in one place and returns it as `canOverride` on the result. It is true only when the gate is blocked, no override already applies, `allowOverrides` is on and every blocking reason can be covered. The Jira panel offers the override form only when `canOverride` is true.
 
 ## Architecture
 
 - `manifest.yml`: the Jira issue panel (`shipfence-panel`), the Jira admin page (`shipfence-admin`), the Rovo agent (`shipfence-agent`), the Rovo MCP server (`shipfence-mcp`) with its three tools, the five function handlers, and the scopes.
 - `src/policy/`: pure logic, no Forge imports.
-  - `engine.js`: the four rules, score, verdict and override check.
-  - `defaults.js`: default policy and the normaliser for stored policy.
+  - `engine.js`: the rules, score, verdict and override check. Engine version 2.
+  - `defaults.js`: default policy, limits and the normaliser for stored policy.
+  - `presets.js`: the Strict, Standard and Relaxed policy presets.
   - `inputs.js`: input allow-lists and the JQL and CQL builders.
   - `admin.js`: policy form parsing, strict validation, the change diff and the change history.
   - `audit.js`: the override audit comment in Atlassian Document Format.
-  - `redact.js`: limits the evidence text an MCP caller receives.
+  - `redact.js`: limits the evidence text a caller receives. Each evidence item has a kind (issue, page or window), and only issue keys are ever checked against a caller's access.
 - `src/policy/remedy.js`: fixed wording for refusal messages. Pure: no Forge imports.
 - `src/lib/gate.js`: `runGate` and `recordOverride`. The panel resolver and the MCP actions both call these. Both read Jira and Confluence as the app.
 - `src/lib/sources.js`: Jira and Confluence calls. Each returns `{ ok, items, error }` and does not throw.
@@ -63,7 +76,7 @@ An unreadable source can never be overridden. Nobody can accept a risk they cann
 - `src/workflow/validator.js`: the Jira workflow validator. It refuses a transition while the gate is BLOCK.
 - `src/frontend/index.jsx`: the panel UI (UI Kit, native rendering).
 - `src/frontend/admin.jsx`: the ShipFence policy admin page (UI Kit, native rendering).
-- `test/`: 242 tests covering the engine, inputs, the audit comment, redaction, the MCP actions and panel resolver against a fake Atlassian site, the policy admin page (`test/admin.test.js`), and the workflow validator (`test/validator.test.js`).
+- `test/`: 373 tests covering the engine, inputs, the audit comment, redaction, the presets, the MCP actions and panel resolver against a fake Atlassian site, the policy admin page (`test/admin.test.js`), and the workflow validator (`test/validator.test.js`). `test/fixtures/` holds the results engine version 1 gave, which version 2 must still give.
 - `scripts/lint-local.mjs`: offline lint and manifest check. `scripts/bundle-check.mjs`: offline build with the Forge CLI's bundler. `scripts/seed_demo.sh`: demo data.
 
 ## Setup
@@ -220,8 +233,17 @@ Keys and defaults:
 | `checkIncidents` | `true` | Run the incident rule. Turn off on a site with no incident issue type. |
 | `incidentProjectKeys` | `[]` | Projects to search for incidents. Empty means all projects. |
 | `incidentIssueTypes` | `["Incident", "[System] Incident"]` | Issue type names that count as incidents. |
+| `freezeWindows` | `[]` | Change freeze windows. Up to 20 items, each `{ "id", "name", "from", "to" }`. An active window blocks. |
+| `maxUnfinishedIssues` | `null` | Open issues allowed in a release before BLOCK. `null` turns the rule off. A whole number from 0 to 1000. |
 
-Invalid values fall back to the default for that key. The gate then returns a `POLICY_CONFIG` warning, so a bad edit cannot loosen the gate without notice. A `SHIPFENCE_POLICY` value that is not valid JSON is ignored, and the app logs a warning.
+Invalid values fall back to the default for that key. The gate then returns a `POLICY_CONFIG` warning, so a bad edit cannot loosen the gate without notice. The two exceptions are `freezeWindows` and `maxUnfinishedIssues`: an invalid value there blocks the gate with `POLICY_INVALID`, see "How the gate decides". A `SHIPFENCE_POLICY` value that is not valid JSON is ignored, and the app logs a warning.
+
+A freeze window:
+
+- `id`: lower-case letters, digits and dashes, up to 32 characters, unique in the list. The policy page creates it.
+- `name`: letters, digits, spaces, dots, dashes and underscores, up to 60 characters.
+- `from` and `to`: UTC instants written with a `Z`, such as `2026-12-20T00:00:00Z`. Times with an offset or with no zone are rejected. `from` must be before `to`, and a window lasts 366 days at most.
+- No other fields. A window with an extra field is rejected.
 
 Example. Set a 14-day runbook limit, then redeploy:
 
@@ -234,20 +256,25 @@ forge deploy
 
 A Jira administrator edits the policy on the ShipFence policy page. Open Jira settings (the cog), then Apps. ShipFence policy is in the sidebar. The menu wording can differ by Jira version.
 
-The settings are grouped as Blockers, Incidents, Runbook, and Overrides and failures. Use Save policy to save, or Reset to defaults.
+The page has three tabs: Policy, Change freezes and Change history.
 
-- **Save is strict.** One invalid value rejects the whole save, and that field is marked. Numbers have ceilings: `maxOpenBlockers` up to 100, `maxStaleDocDays` up to 3650, `maxOverrideHours` up to 720. Lists hold up to 50 names.
+On the Policy tab the settings are grouped as Blockers, Incidents, Runbook, Release scope, and Overrides and failures. Use Save policy to save, or Reset to defaults. Reset asks for confirmation first.
+
+- **Presets.** Strict, Standard and Relaxed fill the form. Nothing changes until you click Save policy, and the save goes through the same validation and change history as any other. Standard is the defaults. Strict sets a 14-day runbook limit, a 24-hour override limit and overrides from the Jira panel only. Relaxed allows one open blocker with a warning, makes the runbook optional with a 90-day limit, stops warning on P2 incidents and keeps overrides to the Jira panel. No preset turns `failClosed` off. A preset does not change the incident type and project names, the change freeze windows or the unfinished-work limit.
+- **Change freezes.** Add, edit and delete windows on the Change freezes tab. Each change is saved on its own and recorded. Times are entered and shown in UTC. They are not converted to your time zone.
+
+- **Save is strict.** One invalid value rejects the whole save, and that field is marked. Numbers have ceilings: `maxOpenBlockers` up to 100, `maxStaleDocDays` up to 3650, `maxOverrideHours` up to 720, `maxUnfinishedIssues` up to 1000. Lists hold up to 50 names, and `freezeWindows` up to 20 windows.
 - **Checked on every call.** Each resolver call checks the Administer Jira global permission for the viewer, on the server.
-- **History first.** Each change is written to the change history before the policy itself is written. An entry gives the time, who made the change, and each setting's old and new value. Each change is stored as its own record, so two admins saving at once both leave an entry. Entries are never deleted. The page shows the newest 20.
-- **Reset.** Reset to defaults removes the stored policy, so the `SHIPFENCE_POLICY` variable and the built-in defaults apply. The reset is recorded in the history when it changes any value.
+- **History first.** Each change is written to the change history before the policy itself is written. An entry gives the time, who made the change, and each setting's old and new value. For freeze windows it says which window was added, changed or deleted. Each change is stored as its own record, so two admins saving at once both leave an entry. Entries are never deleted. The page shows the newest 20.
+- **Reset.** Reset to defaults removes the stored policy, change freeze windows included, so the `SHIPFENCE_POLICY` variable and the built-in defaults apply. The reset is recorded in the history when it changes any value.
 - **Next run.** A saved policy applies to the next gate run.
 
-The `get-policy-rules` tool also returns `policyLastChangedAt`: the time of the latest recorded change, or `null`. The policy itself is readable by any caller of that tool, because it explains why a release blocks. The change history is for Jira administrators only.
+The `get-policy-rules` tool returns the policy with every key above, `version: 2` for the engine version, and `policyLastChangedAt`: the time of the latest recorded change, or `null`. `invalidStoredKeys` names stored values that were not valid. `blockingStoredKeys` names the ones among them that block the gate. The policy itself is readable by any caller of that tool, because it explains why a release blocks. The change history is for Jira administrators only.
 
 ## Security notes
 
 - **One verdict for everyone.** The gate always reads Jira and Confluence as the app (`api.asApp()`), from the panel and from MCP. The verdict does not depend on what one person can see, so a hidden issue cannot turn a BLOCK into a PASS. It also does not depend on a per-user grant for remote MCP clients.
-- **The app can see more than the caller, so text is checked per caller.** Every caller gets the verdict, score, rule statuses, issue keys, severities and links. Links are permission-checked by Jira and Confluence when opened. An issue summary is returned only when that caller can browse that issue. The panel asks Jira as the viewer. The MCP action asks Jira about the caller's account, for up to 10 evidence issues. Issue security levels are respected by both. Confluence page titles are never returned. `evidenceRedacted: true` means something was withheld.
+- **The app can see more than the caller, so text is checked per caller.** Every caller gets the verdict, score, rule statuses, issue keys, severities and links. Links are permission-checked by Jira and Confluence when opened. An issue summary is returned only when that caller can browse that issue. The panel asks Jira as the viewer. The MCP action asks Jira about the caller's account, for up to 10 evidence issues. Issue security levels are respected by both. Confluence page titles are never returned. Change freeze window names and times are policy, which any caller can read, so they are always returned. A window id is never sent to a Jira permission check. `evidenceRedacted: true` means something was withheld.
 - **MCP callers must be identified.** The caller's account ID is taken only from the Forge invocation context, never from the request payload. A caller with no account ID, a caller without Browse Projects on the gated issue or project, and a caller whose permission lookup fails are all refused with `verdict: BLOCK`.
 - **Fail closed.** An unreadable or oversized source is a BLOCK by default. Any error in an MCP call returns `verdict: BLOCK`. Error messages name the source and the HTTP status only.
 - **Override permission.** In the Jira panel the viewer needs Edit Issues on the issue, checked as the viewer. Through MCP the bar is higher, because the agent being gated can reach that tool: the caller needs Administer Projects, and `allowMcpOverrides: false` turns the tool off. The override is always computed from the issue's own scope.
@@ -269,6 +296,8 @@ The `get-policy-rules` tool also returns `policyLastChangedAt`: the time of the 
 - With `incidentProjectKeys` empty, the incident search covers every project the app can see.
 - Issue keys, severities and the verdict are returned even for issues whose summary is withheld.
 - Incident matching uses labels and components, not the "Affected services" field.
+- Change freeze windows apply to every project on the site and block. They cannot be limited to some projects, set to warn only, or made to repeat.
+- The release scope rule counts the gated issue itself while it is open.
 - The workflow validator has not run on a live site yet. Whether Jira refuses the transition and shows the message as described, and what Jira does if the validator function cannot be reached or times out at the platform level, are not documented. Treat enforcement as best effort until confirmed.
 - On a transition shared by ordinary work, two or more open blockers hold each other back under the default policy (see "Enforce in a Jira workflow").
 
@@ -289,7 +318,7 @@ Without the Confluence install, every release shows BLOCKED, because the runbook
 
 1. Open an issue in a Jira software project. Pick one with no fix version, no component and no `service:` label, so the gate checks every open issue in the project and accepts any runbook page. Open the **ShipFence release gate** panel from the issue's Apps menu. Jira's wording can differ. The panel evaluates when it opens. On a clean site it shows BLOCKED. The runbook rule says "No rollback runbook found in Confluence." One line under the banner says what was checked.
 2. In Confluence, create and publish a page with "runbook" in its title, for example "Rollback runbook". Confluence search can take about a minute to index a new page. Back on the Jira issue, click **Re-run gate**. The runbook rule passes.
-3. If the site has no Jira Service Management incident issue type, the incident rule shows WARN ("Incidents were not checked"). To clear it, open Jira settings (the cog), then Apps, then **ShipFence policy**. Turn off **Check incidents** and click **Save policy**. The change appears under **Change history**, with who made it and when. Click **Re-run gate**. The banner shows CLEAR TO SHIP with a score of 100/100. On a site that has the incident issue type, skip this step. If the project has open issues with priority Highest or Blocker, the gate blocks on them. That is the gate working.
+3. If the site has no Jira Service Management incident issue type, the incident rule shows WARN ("Incidents were not checked"). To clear it, open Jira settings (the cog), then Apps, then **ShipFence policy**. Turn off **Check incidents** and click **Save policy**. The change appears on the **Change history** tab, with who made it and when. Click **Re-run gate**. The banner shows CLEAR TO SHIP with a score of 100/100. On a site that has the incident issue type, skip this step. If the project has open issues with priority Highest or Blocker, the gate blocks on them. That is the gate working.
 4. Block it. Open another issue in the same project that is not Done, and add the label `security-critical`. Go back to the first issue and click **Re-run gate**. The banner shows BLOCKED, score 60/100, 1 failing rule, with a link to the labelled issue.
 5. Override it. The **Log audited override** form appears only while the gate is BLOCKED. Enter an approver name, a reason of 10 or more characters, and the hours the override lasts (up to 72 by default). Click **Record override**. You need the Edit Issues permission on the issue. The banner becomes CLEAR TO SHIP (OVERRIDDEN). The raw verdict stays BLOCK. An audit comment is posted on the issue. It lists exactly what the override covers.
 6. Show that the override is scoped. Add the label `security-critical` to a third open issue, then click **Re-run gate** on the first issue. It shows BLOCKED again, because an override never covers a new failure.

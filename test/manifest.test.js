@@ -55,6 +55,10 @@ describe('manifest shape', () => {
     assert.deepEqual(v.projectTypes, ['company-managed', 'team-managed']);
   });
 
+  test('action descriptions stay within the 255 characters the manifest schema allows', () => {
+    for (const a of modules.action) assert.ok(a.description.length <= 255, `${a.key}: ${a.description.length}`);
+  });
+
   test('resources stay within the platform limit of 10', () => {
     assert.ok(manifest.resources.length <= 10);
   });

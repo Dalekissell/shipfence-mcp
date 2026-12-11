@@ -6,8 +6,8 @@
 import Resolver from '@forge/resolver';
 import api from '@forge/api';
 import { DEFAULT_POLICY, normalizePolicy } from '../policy/defaults.js';
-import { parsePolicyForm } from '../policy/admin.js';
-import { loadStoredPolicy, loadPolicyHistory, savePolicy, resetPolicy } from '../lib/store.js';
+import { parsePolicyForm, parseFreezeWindows, withWindowIds } from '../policy/admin.js';
+import { loadStoredPolicy, loadPolicyHistory, savePolicy, saveFreezeWindows, resetPolicy } from '../lib/store.js';
 import { viewerIsJiraAdmin } from '../lib/sources.js';
 
 const resolver = new Resolver();
@@ -24,13 +24,20 @@ const adminOnly = (fn) => async (req) => {
   } catch (e) {
     const known = KNOWN_CODES.has(e.code);
     if (!known) console.error('admin resolver failed', e.name);
-    return { ok: false, error: known ? e.message : 'ShipFence could not complete the request. Try again.', invalid: e.invalid || [] };
+    return {
+      ok: false,
+      code: known ? e.code : 'ERROR',
+      error: known ? e.message : 'ShipFence could not complete the request. Try again.',
+      invalid: e.invalid || [],
+    };
   }
 };
 
 const state = async () => {
-  const { policy, invalid } = normalizePolicy(await loadStoredPolicy());
-  return { policy, invalid, defaults: DEFAULT_POLICY, history: await loadPolicyHistory() };
+  // `blocking` is the part of `invalid` with no safe default: those rules block every gate
+  // until an admin saves a valid value.
+  const { policy, invalid, blocking } = normalizePolicy(await loadStoredPolicy());
+  return { policy, invalid, blocking, defaults: DEFAULT_POLICY, history: await loadPolicyHistory() };
 };
 
 resolver.define('getPolicy', adminOnly(state));
@@ -40,6 +47,17 @@ resolver.define(
   adminOnly(async ({ payload, context }) => {
     // The form sends every setting, so a save is a full replacement and nothing is left implicit.
     await savePolicy(parsePolicyForm(payload?.policy), { by: context?.accountId || null });
+    return state();
+  }),
+);
+
+// Change freeze windows are saved one edit at a time from their own tab. The page sends the
+// whole list; a window with no id yet is new and gets one here.
+resolver.define(
+  'saveFreezeWindows',
+  adminOnly(async ({ payload, context }) => {
+    const now = new Date();
+    await saveFreezeWindows(withWindowIds(parseFreezeWindows(payload?.windows), now), { by: context?.accountId || null, now });
     return state();
   }),
 );

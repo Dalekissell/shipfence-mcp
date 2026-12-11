@@ -73,6 +73,7 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
   const result = evaluateGate({
     target,
     serviceName: scope.serviceName,
+    releaseTag: scope.releaseTag,
     policy: storedPolicy,
     now,
     issues: notSelf(blockers.items),

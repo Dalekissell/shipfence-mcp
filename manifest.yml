@@ -54,7 +54,7 @@ modules:
       name: Evaluate release gate
       function: evaluate-gate-fn
       actionVerb: GET
-      description: Deterministic release-readiness gate. Checks open Jira blockers, active JSM P1/P2 incidents and the Confluence rollback runbook. Returns PASS, WARN or BLOCK with score, failed rules and evidence links.
+      description: Deterministic release-readiness gate. Checks open Jira blockers, active JSM P1/P2 incidents, the Confluence rollback runbook, change freezes and unfinished release work. Returns PASS, WARN or BLOCK with score, failed rules and evidence links.
       inputs:
         projectKey:
           title: Project or issue key
@@ -80,7 +80,7 @@ modules:
       name: Get policy rules
       function: get-policy-fn
       actionVerb: GET
-      description: Returns this site's deterministic ShipFence policy thresholds (max open blockers, P1 blocking, runbook requirement, max stale doc days, override limits).
+      description: Returns this site's deterministic ShipFence policy (max open blockers, P1 blocking, runbook requirement, max stale doc days, change freeze windows in UTC, unfinished-work limit per release, override limits) and the engine version.
     - key: record-gate-override
       name: Record gate override
       function: record-override-fn

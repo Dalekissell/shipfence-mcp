@@ -783,3 +783,229 @@ describe('workflow validator against the site', () => {
     assert.equal(r.errorMessage, 'ShipFence could not run the release gate, so the transition is refused. Try again, or ask a Jira admin to check the app.');
   });
 });
+
+// ---------------------------------------------------------------------------
+// Rules v2: change freeze, release scope, invalid stored policy
+// ---------------------------------------------------------------------------
+const hoursFromNow = (h) => new Date(Date.now() + h * 3600000).toISOString();
+const freeze = (id, fromHours, toHours, name = `Freeze ${id}`) => ({ id, name, from: hoursFromNow(fromHours), to: hoursFromNow(toHours) });
+const ruleOf = (r, rule) => r.rules.find((x) => x.rule === rule);
+const permissionLookups = () => calls.filter((c) => c.path.startsWith('/rest/api/3/user/permission/search'));
+const OVERRIDE = { approver: 'Ana Lead', reason: 'CAB approved emergency fix', expiresHours: 4 };
+
+describe('change freeze through the gate', () => {
+  test('an active window blocks every caller; an ended or upcoming one does not', async () => {
+    store.set('policy:v1', { freezeWindows: [freeze('ended', -48, -24), freeze('holiday', -1, 1, 'Holiday freeze'), freeze('later', 24, 48)] });
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(r.score, 60);
+    assert.deepEqual(r.failedRules.map((f) => f.rule), ['CHANGE_FREEZE']);
+    assert.match(r.failedRules[0].message, /^Change freeze "Holiday freeze" is active until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.$/);
+    assert.equal(ruleOf(r, 'CHANGE_FREEZE').code, 'FREEZE_ACTIVE');
+    store.set('policy:v1', { freezeWindows: [freeze('ended', -48, -24), freeze('later', 24, 48)] });
+    assert.equal((await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV)).verdict, 'PASS');
+  });
+
+  test('a window id is never sent to a permission lookup and never marks evidence as redacted', async () => {
+    // An id shaped like an issue key in lower case: it must still never reach Jira.
+    store.set('policy:v1', { freezeWindows: [freeze('ship-12', -1, 1), freeze('ops-9', -1, 1)], requireRollbackRunbook: false });
+    site.pages = [];
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(r.evidenceRedacted, false);
+    const lookups = permissionLookups();
+    assert.equal(lookups.length, 1); // the caller's access to the gated issue, nothing else
+    assert.equal(param(lookups[0].path, 'issueKey'), 'SHIP-1');
+    assert.ok(calls.every((c) => !/ship-12|ops-9/i.test(c.path) && !/ship-12|ops-9/i.test(String(c.init?.body ?? ''))));
+  });
+
+  test('window evidence does not use up the visibility-check budget meant for issues', async () => {
+    store.set('policy:v1', { freezeWindows: Array.from({ length: 20 }, (_, i) => freeze(`a-${String(i).padStart(2, '0')}`, -1, 1)) });
+    site.issues = [SECURITY_BUG];
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.deepEqual(r.failedRules.map((f) => f.rule), ['NO_OPEN_BLOCKERS', 'CHANGE_FREEZE']);
+    assert.deepEqual(permissionLookups().map((c) => param(c.path, 'issueKey')), ['SHIP-1', 'SHIP-7']);
+    assert.ok(r.evidenceLinks.some((l) => l.label === 'SHIP-7: SQL injection in refund endpoint'));
+  });
+
+  test('the panel never asks Jira about a window id either, and shows the window to every viewer', async () => {
+    store.set('policy:v1', { freezeWindows: [freeze('holiday', -1, 1, 'Holiday freeze')] });
+    const res = await invokePanel('evaluate');
+    assert.equal(res.data.verdict, 'BLOCK');
+    const bulk = calls.filter((c) => c.path === '/rest/api/3/issue/bulkfetch');
+    assert.equal(bulk.length, 1);
+    assert.deepEqual(JSON.parse(bulk[0].init.body).issueIdsOrKeys, ['SHIP-1']);
+    const [e] = ruleOf(res.data, 'CHANGE_FREEZE').evidence;
+    assert.equal(e.kind, 'window');
+    assert.equal(e.id, 'holiday');
+    assert.match(e.label, /^Holiday freeze \(until .* UTC\)$/);
+  });
+
+  test('an override covers window A: the audit comment names it, and window B blocks again', async () => {
+    store.set('policy:v1', { freezeWindows: [freeze('window-a', -1, 2)] });
+    assert.equal((await invokePanel('evaluate')).data.canOverride, true);
+    const saved = await invokePanel('override', OVERRIDE);
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    assert.match(JSON.stringify(site.comments[0].body), /CHANGE_FREEZE \(FREEZE_ACTIVE\): window-a/);
+    const stored = [...store.entries()].find(([k]) => k.startsWith('override:v1:'))[1];
+    assert.deepEqual(stored.covers, [{ rule: 'CHANGE_FREEZE', code: 'FREEZE_ACTIVE', ids: ['window-a'] }]);
+
+    const covered = await invokePanel('evaluate');
+    assert.equal(covered.data.verdictLabel, 'PASS (OVERRIDDEN)');
+    assert.equal(covered.data.canOverride, false);
+
+    store.set('policy:v1', { freezeWindows: [freeze('window-a', -1, 2), freeze('window-b', -1, 2)] });
+    const again = await invokePanel('evaluate');
+    assert.equal(again.data.verdict, 'BLOCK');
+    assert.equal(again.data.override, null);
+    assert.equal(again.data.canOverride, true);
+    store.set('policy:v1', { freezeWindows: [freeze('window-b', -1, 2)] });
+    assert.equal((await invokePanel('evaluate')).data.verdict, 'BLOCK');
+  });
+
+  test('the workflow validator refuses a transition during a freeze and names the window', async () => {
+    store.set('policy:v1', { freezeWindows: [freeze('holiday', -1, 1, 'Holiday freeze')] });
+    const r = await validateTransition({ issue: { id: '1', key: 'SHIP-1' } });
+    assert.equal(r.result, false);
+    assert.match(r.errorMessage, /No change freeze: Change freeze "Holiday freeze" is active until/);
+    assert.ok(r.errorMessage.length <= 400);
+  });
+});
+
+describe('release scope through the gate', () => {
+  const story = (key, versions, over = {}) => issue(key, { fixVersions: versions.map((name) => ({ name })), ...over });
+
+  test('the blocker search asks for fix versions, and no extra Jira search is made', async () => {
+    store.set('policy:v1', { maxUnfinishedIssues: 0 });
+    await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(blockerSearches().length, 1);
+    assert.ok(JSON.parse(blockerSearches()[0].init.body).fields.includes('fixVersions'));
+  });
+
+  test('counts open issues with the fix version; an issue that is only linked does not count', async () => {
+    store.set('policy:v1', { maxUnfinishedIssues: 1 });
+    site.issues = [story('SHIP-20', ['v2.4.0']), story('OTHER-5', []), story('SHIP-21', ['v9.9.9'])];
+    const within = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(within.verdict, 'PASS');
+    assert.equal(ruleOf(within, 'RELEASE_SCOPE_COMPLETE').message, '1 unfinished issue(s) in release "v2.4.0", within the limit of 1.');
+
+    site.issues = [...site.issues, story('SHIP-22', ['v2.3.0', 'v2.4.0'])];
+    const over = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(over.verdict, 'BLOCK');
+    assert.deepEqual(over.failedRules, [{ rule: 'RELEASE_SCOPE_COMPLETE', message: '2 unfinished issue(s) in release "v2.4.0"; policy allows 1.' }]);
+    assert.deepEqual(over.evidenceLinks.filter((l) => l.rule === 'RELEASE_SCOPE_COMPLETE').map((l) => l.label), ['SHIP-20: SHIP-20 summary', 'SHIP-22: SHIP-22 summary']);
+  });
+
+  test('summaries of unfinished issues are shown only where the caller can browse them', async () => {
+    store.set('policy:v1', { maxUnfinishedIssues: 0 });
+    site.issues = [story('SHIP-20', ['v2.4.0'], { summary: 'Secret roadmap item' })];
+    site.securityLevel = ['SHIP-20'];
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(r.verdict, 'BLOCK');
+    assert.ok(!JSON.stringify(r).includes('Secret roadmap item'));
+    assert.equal(r.evidenceRedacted, true);
+  });
+
+  test('not checked when the gate has no release, and when no limit is set', async () => {
+    store.set('policy:v1', { maxUnfinishedIssues: 0 });
+    site.issues = [story('SHIP-20', ['v2.4.0'])];
+    const project = await evaluateReleaseGate({ projectKey: 'SHIP' }, DEV);
+    assert.equal(ruleOf(project, 'RELEASE_SCOPE_COMPLETE').code, 'RELEASE_SCOPE_NOT_CHECKED');
+    assert.equal(project.verdict, 'PASS');
+    const release = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: 'v2.4.0' }, DEV);
+    assert.equal(ruleOf(release, 'RELEASE_SCOPE_COMPLETE').code, 'UNFINISHED_WORK');
+    store.clear();
+    const off = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(ruleOf(off, 'RELEASE_SCOPE_COMPLETE').code, 'RELEASE_SCOPE_NOT_CHECKED');
+    assert.equal(off.verdict, 'PASS');
+  });
+
+  test('if the Jira search fails, the release rule could not verify either', async () => {
+    store.set('policy:v1', { maxUnfinishedIssues: 5 });
+    site.jiraDown = true;
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.deepEqual([ruleOf(r, 'NO_OPEN_BLOCKERS').code, ruleOf(r, 'RELEASE_SCOPE_COMPLETE').code], ['SOURCE_UNAVAILABLE', 'SOURCE_UNAVAILABLE']);
+    assert.equal(r.verdict, 'BLOCK');
+  });
+});
+
+describe('an invalid stored value for a new policy key fails closed', () => {
+  const BAD = [
+    ['freezeWindows', [{ id: 'x', name: 'X', from: 'soon', to: 'later' }], 'CHANGE_FREEZE'],
+    ['freezeWindows', 'none', 'CHANGE_FREEZE'],
+    ['maxUnfinishedIssues', 'many', 'RELEASE_SCOPE_COMPLETE'],
+    ['maxUnfinishedIssues', -1, 'RELEASE_SCOPE_COMPLETE'],
+  ];
+
+  test('from the SHIPFENCE_POLICY variable or from storage: BLOCK with POLICY_INVALID, for issue and project gates', async () => {
+    for (const [key, value, rule] of BAD) {
+      for (const where of ['variable', 'storage']) {
+        store.clear();
+        delete process.env.SHIPFENCE_POLICY;
+        if (where === 'variable') process.env.SHIPFENCE_POLICY = JSON.stringify({ [key]: value });
+        else store.set('policy:v1', { [key]: value });
+        for (const input of [{ issueKey: 'SHIP-1' }, { projectKey: 'SHIP' }]) {
+          const r = await evaluateReleaseGate(input, DEV);
+          const label = `${key} ${JSON.stringify(value)} ${where} ${JSON.stringify(input)}`;
+          assert.equal(r.verdict, 'BLOCK', label);
+          assert.equal(r.score, 60, label);
+          assert.equal(ruleOf(r, rule).code, 'POLICY_INVALID', label);
+          assert.deepEqual(r.failedRules.map((f) => f.rule), [rule], label);
+        }
+      }
+    }
+  });
+
+  test('it cannot be overridden from the panel or through MCP, and nothing is stored or posted', async () => {
+    process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none' });
+    const panelGate = await invokePanel('evaluate');
+    assert.equal(panelGate.data.verdict, 'BLOCK');
+    assert.equal(panelGate.data.canOverride, false);
+    const fromPanel = await invokePanel('override', OVERRIDE);
+    assert.equal(fromPanel.ok, false);
+    assert.match(fromPanel.error, /nothing to override/);
+    const fromMcp = await recordGateOverride({ issueKey: 'SHIP-1', ...OVERRIDE }, ADMIN);
+    assert.equal(fromMcp.error, 'INVALID_OVERRIDE');
+    assert.equal(site.comments.length, 0);
+    assert.equal(store.size, 0);
+  });
+
+  test('an override recorded for a real blocker stops applying once a stored value turns invalid', async () => {
+    site.issues = [SECURITY_BUG];
+    assert.equal((await invokePanel('override', OVERRIDE)).ok, true);
+    assert.equal((await invokePanel('evaluate')).data.verdictLabel, 'PASS (OVERRIDDEN)');
+    process.env.SHIPFENCE_POLICY = JSON.stringify({ maxUnfinishedIssues: 'many' });
+    const r = await invokePanel('evaluate');
+    assert.equal(r.data.verdict, 'BLOCK');
+    assert.equal(r.data.override, null);
+    assert.equal(r.data.canOverride, false);
+  });
+
+  test('the workflow validator refuses the transition', async () => {
+    store.set('policy:v1', { maxUnfinishedIssues: 'many' });
+    const r = await validateTransition({ issue: { id: '1', key: 'SHIP-1' } });
+    assert.equal(r.result, false);
+    assert.match(r.errorMessage, /Release scope complete: The stored policy value for maxUnfinishedIssues is not valid/);
+  });
+
+  test('get-policy-rules reports the keys that block, and engine version 2', async () => {
+    process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none', maxStaleDocDays: 0 });
+    const out = await getPolicyRules();
+    assert.deepEqual(out.invalidStoredKeys.sort(), ['freezeWindows', 'maxStaleDocDays']);
+    assert.deepEqual(out.blockingStoredKeys, ['freezeWindows']);
+    assert.equal(out.version, 2);
+  });
+});
+
+describe('canOverride reaches the panel from the engine', () => {
+  test('true for a coverable block, false for a pass, an unreadable source and overrides turned off', async () => {
+    assert.equal((await invokePanel('evaluate')).data.canOverride, false);
+    site.issues = [SECURITY_BUG];
+    assert.equal((await invokePanel('evaluate')).data.canOverride, true);
+    site.confluenceDown = true;
+    assert.equal((await invokePanel('evaluate')).data.canOverride, false);
+    site.confluenceDown = false;
+    store.set('policy:v1', { allowOverrides: false });
+    assert.equal((await invokePanel('evaluate')).data.canOverride, false);
+  });
+});

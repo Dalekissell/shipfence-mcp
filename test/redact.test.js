@@ -73,4 +73,38 @@ describe('redactForCaller', () => {
     assert.equal(shown.override.recordedBy, 'acc-1');
     assert.match(shown.rules.find((x) => x.rule === 'OVERRIDE_CHECK').message, /Customer X/);
   });
+
+  test('window evidence is never an issue key and is never hidden', () => {
+    const freeze = { id: 'ship-12', name: 'Holiday freeze', from: '2026-12-10T00:00:00.000Z', to: '2026-12-12T00:00:00.000Z' };
+    const g = gate({ issues: [], incidents: [], docs: [], policy: { freezeWindows: [freeze], requireRollbackRunbook: false } });
+    assert.equal(g.verdict, 'BLOCK');
+    assert.deepEqual(evidenceIssueKeys(g), []);
+    const r = redactForCaller(g, { visibleIds: new Set() });
+    assert.equal(r.evidenceRedacted, false);
+    assert.deepEqual(r.rules.find((x) => x.rule === 'CHANGE_FREEZE').evidence, [{ kind: 'window', id: 'ship-12', label: 'Holiday freeze (until 2026-12-12 00:00 UTC)', url: null }]);
+  });
+
+  test('with a freeze active, the keys to check are still only the issue keys', () => {
+    const freeze = { id: 'holiday', name: 'Holiday freeze', from: '2026-12-10T00:00:00.000Z', to: '2026-12-12T00:00:00.000Z' };
+    const g = gate({ policy: { freezeWindows: [freeze], maxUnfinishedIssues: 0 }, releaseTag: 'v1', issues: [{ key: 'SHIP-8', summary: 'Unfinished story', fixVersions: ['v1'], statusCategory: 'new' }] });
+    assert.deepEqual(evidenceIssueKeys(g), ['OPS-9', 'SHIP-8']);
+    const r = redactForCaller(g, { visibleIds: new Set(['holiday', '55']) });
+    assert.ok(!JSON.stringify(r.rules).includes('Unfinished story'));
+    assert.ok(JSON.stringify(r.rules).includes('Holiday freeze'));
+    assert.equal(r.evidenceRedacted, true); // the issue summaries and the page title, not the window
+  });
+
+  test('evidence of an unknown kind is treated as hidden, even if its id is in the visible set', () => {
+    const g = gate({ issues: [], incidents: [], docs: [] });
+    g.rules[0].evidence = [{ kind: 'mystery', id: 'X-1', safeLabel: 'X-1', label: 'X-1: secret text', url: null }, { id: 'X-2', safeLabel: 'X-2', label: 'X-2: no kind at all', url: null }];
+    assert.deepEqual(evidenceIssueKeys(g), []);
+    const r = redactForCaller(g, { visibleIds: new Set(['X-1', 'X-2']) });
+    assert.deepEqual(r.rules[0].evidence.map((e) => e.label), ['X-1', 'X-2']);
+    assert.equal(r.evidenceRedacted, true);
+  });
+
+  test('canOverride passes through redaction unchanged', () => {
+    assert.equal(redactForCaller(gate(), { visibleIds: new Set() }).canOverride, true);
+    assert.equal(redactForCaller(gate({ sources: { jira: { ok: false } } }), { visibleIds: new Set() }).canOverride, false);
+  });
 });
