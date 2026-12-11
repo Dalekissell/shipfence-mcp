@@ -307,12 +307,31 @@ export function evaluateFreeze(policy, now, policyInvalid = false) {
 // ---------------------------------------------------------------------------
 // Rule 5: RELEASE_SCOPE_COMPLETE
 // ---------------------------------------------------------------------------
-const inRelease = (issue, releaseTag) => (issue.fixVersions || []).some((v) => lower(v) === lower(releaseTag));
+export const RELEASE_NAME_MAX = 255;
+// Control characters (C0, DEL, C1), line and paragraph separators, and the characters that
+// reorder text.
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * A fix version name as this rule compares and prints it: unprintable characters removed,
+ * trimmed, at most 255 characters. Empty when nothing usable is left. The result is only
+ * ever compared in code and shown in a message. It is never put in a query.
+ */
+export function releaseName(value) {
+  if (typeof value !== 'string') return '';
+  return [...value.replace(UNPRINTABLE, '').trim()].slice(0, RELEASE_NAME_MAX).join('');
+}
+
+// The whole name must match, after the same clean-up and case folding on both sides.
+const inRelease = (issue, release) => (issue.fixVersions || []).some((v) => lower(releaseName(v)) === lower(release));
 
 /**
  * Open issues that carry the release's fix version, against `maxUnfinishedIssues`. Issues
  * that are in scope only because they are linked to the gated issue do not count. Uses the
  * issues the blocker search already returned, so it adds no Jira call.
+ *
+ * `releaseTag` is a fix version name. It may be one the gate would not put in a query (see
+ * lib/gate.js); here it is only compared with each issue's own fix version names.
  *
  * The gated issue itself is not counted: it is the item being asked about and is open by
  * definition, so counting it would make a limit of 0 impossible to meet. Blockers are
@@ -327,11 +346,18 @@ export function evaluateReleaseScope(issues, policy, releaseTag, sources = {}, p
   // The engine always passes a normalised policy. Anything else here is raw data from a
   // direct call, and a limit that is not a count must not read as "within the limit".
   if (!Number.isInteger(policy.maxUnfinishedIssues) || policy.maxUnfinishedIssues < 0) return invalidPolicyResult(rule, 'maxUnfinishedIssues');
-  if (!releaseTag) return notChecked('this gate has no release in scope.');
+  // The issue has a fix version, but its name could not be read. A limit is set, so this must
+  // not read as "no release": it is the same result as any source that could not be read.
+  if (sourceFailed(sources, 'release')) return failedSourceResult(rule, 'release', sources, policy);
+  if (releaseTag === null || releaseTag === undefined || releaseTag === '') return notChecked('this gate has no release in scope.');
+  const release = releaseName(releaseTag);
+  if (release === '') {
+    return failedSourceResult(rule, 'release', { release: { error: 'the fix version name has no usable characters' } }, policy);
+  }
   if (sourceFailed(sources, 'jira')) return failedSourceResult(rule, 'jira', sources, policy);
 
   const open = (issues || [])
-    .filter((i) => !isDone(i) && inRelease(i, releaseTag) && !(gatedIssueKey && i.key === gatedIssueKey))
+    .filter((i) => !isDone(i) && inRelease(i, release) && !(gatedIssueKey && i.key === gatedIssueKey))
     .sort((a, b) => String(a.key).localeCompare(String(b.key)));
   const limit = policy.maxUnfinishedIssues;
   const apart = gatedIssueKey ? `, not counting ${gatedIssueKey}` : '';
@@ -341,7 +367,7 @@ export function evaluateReleaseScope(issues, policy, releaseTag, sources = {}, p
       rule,
       status: STATUS.BLOCK,
       code: CODE.UNFINISHED_WORK,
-      message: `${open.length} unfinished issue(s) in release "${releaseTag}"${apart}; policy allows ${limit}.`,
+      message: `${open.length} unfinished issue(s) in release "${release}"${apart}; policy allows ${limit}.`,
       evidence: open.map(issueEvidence),
     };
   }
@@ -349,7 +375,7 @@ export function evaluateReleaseScope(issues, policy, releaseTag, sources = {}, p
     rule,
     status: STATUS.PASS,
     code: CODE.OK,
-    message: `${open.length} unfinished issue(s) in release "${releaseTag}"${apart}, within the limit of ${limit}.`,
+    message: `${open.length} unfinished issue(s) in release "${release}"${apart}, within the limit of ${limit}.`,
     evidence: [],
   };
 }
@@ -412,6 +438,28 @@ export function findActiveOverride(overrides, target, now, ruleResults) {
   return valid[0] || null;
 }
 
+/**
+ * Why an override cannot be recorded on this gate result right now, in plain words, or null
+ * when it can. It reads `canOverride`, so the panel form, the MCP tool and the record path
+ * all follow the one decision made in evaluateGate.
+ */
+export function overrideRefusal(result) {
+  if (result && result.canOverride === true) return null;
+  const blocking = ((result && result.rules) || []).filter((r) => r.status === STATUS.BLOCK);
+  const never = [];
+  if (blocking.some((r) => r.code === CODE.POLICY_INVALID)) {
+    never.push('a stored policy value is not valid, and a Jira admin must correct it on the ShipFence policy page first');
+  }
+  if (blocking.some((r) => r.code === CODE.SOURCE_UNAVAILABLE)) {
+    never.push('a source could not be read, and an override never covers what could not be checked');
+  }
+  if (never.length > 0) return never.join('; ');
+  if (blocking.length === 0) return 'nothing to override: the gate is not blocked';
+  if (!result.policy || result.policy.allowOverrides !== true) return 'overrides are disabled by policy';
+  if (result.override) return 'an override already covers the current failures';
+  return 'the gate cannot be overridden right now';
+}
+
 // ---------------------------------------------------------------------------
 // Aggregate
 // ---------------------------------------------------------------------------
@@ -434,7 +482,7 @@ export function scoreFor(results) {
  * @param {Array}  [input.incidents] [{key, summary, severity|priority|labels, services, statusCategory, url}]
  * @param {Array}  [input.docs]      [{id, title, lastUpdated, url}]
  * @param {Array}  [input.overrides] [{id, target, approver, reason, createdAt, expiresAt, covers}]
- * @param {object} [input.sources]   {jira|incidents|confluence: {ok, error}}
+ * @param {object} [input.sources]   {jira|incidents|confluence|release: {ok, error}}
  */
 export function evaluateGate(input) {
   const { target, serviceName = null, releaseTag = null, gatedIssueKey = null, now, issues, incidents, docs, overrides, sources = {} } = input || {};

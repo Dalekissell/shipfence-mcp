@@ -6,7 +6,7 @@
 import Resolver from '@forge/resolver';
 import api from '@forge/api';
 import { DEFAULT_POLICY, normalizePolicy } from '../policy/defaults.js';
-import { parsePolicyForm, parseFreezeWindows, withWindowIds } from '../policy/admin.js';
+import { parsePolicyForm } from '../policy/admin.js';
 import { loadStoredPolicy, loadPolicyHistory, savePolicy, saveFreezeWindows, resetPolicy } from '../lib/store.js';
 import { viewerIsJiraAdmin } from '../lib/sources.js';
 
@@ -45,19 +45,20 @@ resolver.define('getPolicy', adminOnly(state));
 resolver.define(
   'savePolicy',
   adminOnly(async ({ payload, context }) => {
-    // The form sends every setting, so a save is a full replacement and nothing is left implicit.
+    // The form sends every setting on the Policy tab, so nothing there is left implicit.
+    // Change freeze windows are not part of this save: the store keeps the stored windows
+    // and ignores any the payload carries, so a page loaded earlier cannot delete a window.
     await savePolicy(parsePolicyForm(payload?.policy), { by: context?.accountId || null });
     return state();
   }),
 );
 
-// Change freeze windows are saved one edit at a time from their own tab. The page sends the
-// whole list; a window with no id yet is new and gets one here.
+// One change freeze window is added, edited or deleted per call, from its own tab. The
+// change is applied to the windows as stored at that moment. Ids are made on the server.
 resolver.define(
   'saveFreezeWindows',
   adminOnly(async ({ payload, context }) => {
-    const now = new Date();
-    await saveFreezeWindows(withWindowIds(parseFreezeWindows(payload?.windows), now), { by: context?.accountId || null, now });
+    await saveFreezeWindows(payload?.operation, { by: context?.accountId || null });
     return state();
   }),
 );

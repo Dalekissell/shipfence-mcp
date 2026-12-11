@@ -81,7 +81,7 @@ const SECTIONS = [
         key: 'maxUnfinishedIssues',
         type: 'number',
         label: 'Unfinished issues allowed in a release',
-        help: "Empty: not checked. Counts open issues that carry the release's fix version, the gated issue included. Applies only when the gate has a release.",
+        help: "Empty: not checked. Counts open issues that carry the release's fix version, not counting the gated issue itself. Applies only when the gate has a release.",
         error: `Leave this empty, or enter a whole number from 0 to ${LIMITS.maxUnfinishedIssues}.`,
       },
     ],
@@ -266,7 +266,10 @@ function WindowModal({ draft, errors, error, busy, onChange, onSave, onClose }) 
       </ModalHeader>
       <ModalBody>
         <Stack space="space.150">
-          <Text>All times are UTC. A window blocks from its start up to, but not including, its end.</Text>
+          <Text>
+            All times are UTC. A window blocks from its start up to, but not including, its end. Editing the name or the times
+            makes it a new window: an override recorded for the old one no longer covers it.
+          </Text>
           {error && (
             <SectionMessage appearance="error">
               <Text>{error}</Text>
@@ -330,11 +333,13 @@ function FreezeTab({ windows, onSaved }) {
     setDraft(editWindow(w));
   };
 
-  // The whole list is sent. A window without an id is new: the app gives it one.
-  const send = async (next, okText) => {
+  // One change is sent, never the list: the app applies it to the windows as stored now, so
+  // a page loaded earlier cannot undo another admin's change. The app makes every id; the id
+  // sent here only says which stored window to edit or delete.
+  const send = async (operation, okText) => {
     setBusy(true);
     setError(null);
-    const res = await call('saveFreezeWindows', { windows: next });
+    const res = await call('saveFreezeWindows', { operation });
     setBusy(false);
     if (!res.ok) return setError(res.error);
     close();
@@ -344,14 +349,10 @@ function FreezeTab({ windows, onSaved }) {
     const read = readWindow(draft);
     setErrors(read.errors);
     if (!read.window) return null;
-    const next = draft.id ? windows.map((w) => (w.id === draft.id ? { ...read.window, id: draft.id } : w)) : [...windows, read.window];
-    return send(next, `Freeze window ${read.window.name} saved. It applies to the next gate run.`);
+    const operation = draft.id ? { op: 'edit', id: draft.id, window: read.window } : { op: 'add', window: read.window };
+    return send(operation, `Freeze window ${read.window.name} saved. It applies to the next gate run.`);
   };
-  const remove = () =>
-    send(
-      windows.filter((w) => w.id !== deleting.id),
-      `Freeze window ${deleting.name} deleted.`,
-    );
+  const remove = () => send({ op: 'delete', id: deleting.id }, `Freeze window ${deleting.name} deleted.`);
 
   const now = Date.now();
   const full = windows.length >= LIMITS.freezeWindows;
@@ -393,7 +394,8 @@ function FreezeTab({ windows, onSaved }) {
     <Stack space="space.200">
       <Text>
         During a change freeze, every gate on this site blocks, whatever else passes. An audited override can cover an active
-        freeze; a different freeze blocks again. All times are UTC.
+        freeze; a different freeze blocks again. All times are UTC. They are stored as UTC instants ending in Z; a time with an
+        offset, +00:00 included, is not accepted.
       </Text>
       {windows.length > 0 && (
         <Inline space="space.100" alignBlock="center">
@@ -444,7 +446,17 @@ function FreezeTab({ windows, onSaved }) {
 // ---------------------------------------------------------------------------
 const windowSpan = (w) => `${utc(w?.from)} to ${utc(w?.to)}`;
 
+const windowList = (list) => {
+  if (!Array.isArray(list) || list.length === 0) return 'no freeze windows';
+  return list.map((w) => `${w?.name} (${windowSpan(w)})`).join('; ');
+};
+
 function changeText(c) {
+  // The old value is described, never shown: it was not valid, and it is not kept.
+  if (c.change === 'invalid-replaced') {
+    const now = c.key === 'freezeWindows' ? windowList(c.to) : show(c.to);
+    return `${labelOf(c.key)}: an invalid stored value (${c.was}) was replaced with ${now}`;
+  }
   if (c.key === 'freezeWindows' && c.change === 'added') return `Added freeze window ${c.window?.name} (${windowSpan(c.window)})`;
   if (c.key === 'freezeWindows' && c.change === 'removed') return `Deleted freeze window ${c.window?.name} (${windowSpan(c.window)})`;
   if (c.key === 'freezeWindows' && c.change === 'changed') {
@@ -550,7 +562,9 @@ function App() {
   };
   const save = async () => {
     setBusy('save');
-    apply(await call('savePolicy', { policy: form }), 'Policy saved. It applies to the next gate run.');
+    // Change freeze windows are not part of this save. The app keeps the ones it has stored.
+    const settings = Object.fromEntries(Object.entries(form).filter(([key]) => key !== 'freezeWindows'));
+    apply(await call('savePolicy', { policy: settings }), 'Policy saved. It applies to the next gate run.');
   };
   const reset = async () => {
     setBusy('reset');
@@ -574,8 +588,9 @@ function App() {
       {blocking.length > 0 && (
         <SectionMessage appearance="error" title="A stored value is not valid, so gates are blocked">
           <Text>
-            Every gate blocks until this is corrected: {blocking.map(labelOf).join(', ')}. An override cannot cover it. Saving
-            replaces the stored value with what this page shows.
+            Every gate blocks until this is corrected: {blocking.map(labelOf).join(', ')}. An override cannot cover it. Save
+            policy replaces the stored value with what this page shows, and the change history records that an invalid value
+            was replaced.
           </Text>
         </SectionMessage>
       )}
@@ -651,7 +666,7 @@ function App() {
         {confirmReset && (
           <Confirm
             title="Reset to defaults?"
-            body="The stored policy is removed, change freeze windows included. Defaults and the SHIPFENCE_POLICY variable apply to the next gate run. The change is recorded."
+            body="The stored policy is removed, and every stored change freeze window is deleted with it. This is the only action that clears all windows at once. Defaults and the SHIPFENCE_POLICY variable apply to the next gate run. The change is recorded."
             action="Reset to defaults"
             busy={busy === 'reset'}
             onConfirm={reset}

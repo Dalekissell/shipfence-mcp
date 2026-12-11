@@ -79,6 +79,35 @@ describe('admin page', () => {
     assert.ok(!onPreset.includes('call('));
     assert.match(admin, /Nothing changes until you save\./);
   });
+  test('the unfinished-work help text matches the engine: the gated issue is not counted', () => {
+    assert.match(admin, /Counts open issues that carry the release's fix version, not counting the gated issue itself\./);
+    assert.ok(!admin.includes('the gated issue included'));
+  });
+  test('a freeze window change is sent as one operation, never as the whole list, and the page never makes an id', () => {
+    assert.match(admin, /call\('saveFreezeWindows', \{ operation \}\)/);
+    assert.match(admin, /\{ op: 'edit', id: draft\.id, window: read\.window \} : \{ op: 'add', window: read\.window \}/);
+    assert.match(admin, /send\(\{ op: 'delete', id: deleting\.id \}/);
+    assert.ok(!/saveFreezeWindows', \{ windows/.test(admin));
+    // readWindow builds name, from and to only.
+    assert.match(admin, /window: \{ name, from, to \} \}/);
+  });
+  test('Save policy does not send the freeze windows', () => {
+    assert.match(admin, /Object\.entries\(form\)\.filter\(\(\[key\]\) => key !== 'freezeWindows'\)/);
+    assert.match(admin, /call\('savePolicy', \{ policy: settings \}\)/);
+  });
+  test('the reset confirmation says it deletes every freeze window', () => {
+    const body = /title="Reset to defaults\?"\s+body="([^"]+)"/.exec(admin)[1];
+    assert.match(body, /every stored change freeze window is deleted/);
+    assert.match(body, /only action that clears all windows/);
+    assert.match(body, /The change is recorded\./);
+  });
+  test('the page says times end in Z and an offset is not accepted, as the validation does', () => {
+    assert.match(admin, /stored as UTC instants ending in Z; a time with an\s+offset, \+00:00 included, is not accepted\./);
+  });
+  test('the history shows a replaced invalid value by its description, never by its content', () => {
+    assert.match(admin, /c\.change === 'invalid-replaced'/);
+    assert.match(admin, /an invalid stored value \(\$\{c\.was\}\) was replaced with/);
+  });
   test('every policy setting has a field or its own tab, so a save never drops one', async () => {
     const { DEFAULT_POLICY } = await import('../src/policy/defaults.js');
     const fields = [...admin.matchAll(/\bkey: '([A-Za-z0-9]+)',\s+type: '/g)].map((m) => m[1]);

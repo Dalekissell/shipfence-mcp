@@ -5,11 +5,11 @@
 // is limited separately (policy/redact.js). `writer` posts the audit comment.
 
 import { randomUUID } from 'node:crypto';
-import { evaluateGate, buildOverride, coverageFor } from '../policy/engine.js';
+import { evaluateGate, buildOverride, coverageFor, overrideRefusal, releaseName } from '../policy/engine.js';
 import { normalizePolicy } from '../policy/defaults.js';
 import { parseGateInput, gateTarget } from '../policy/inputs.js';
 import { overrideAuditAdf } from '../policy/audit.js';
-import { loadStoredPolicy, loadOverrides, saveOverride } from './store.js';
+import { loadStoredPolicy, policyVariableUnreadable, loadOverrides, saveOverride } from './store.js';
 import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks, postIssueComment } from './sources.js';
 
 export class ForbiddenError extends Error {
@@ -25,28 +25,54 @@ export class ForbiddenError extends Error {
  * first component. A caller cannot pass a release or service for an issue, because any such
  * value could only narrow the check and hide a blocker or an incident. Caller-supplied
  * release and service apply to project-level gates only.
+ *
+ * `scope` is what goes into the searches. `release` is what the release scope rule counts
+ * against: normally the same fix version. When the issue's fix version name has characters
+ * the gate will not put in a query, the search is not narrowed by it, and the rule still
+ * counts against that name, compared in code. If nothing usable is left of the name, the
+ * rule is told the release could not be read, so it can never pass as "no release".
  */
 async function resolveScope(rawInput, reader) {
   const asked = parseGateInput(rawInput);
-  if (!asked.issueKey) return { scope: asked, notes: [] };
+  if (!asked.issueKey) return { scope: asked, notes: [], release: { name: asked.releaseTag, unreadable: false } };
 
   const notes = [];
   const ctx = await issueContext(reader, asked.issueKey); // throws if the issue cannot be read
   let scope = { ...asked, releaseTag: null, serviceName: null };
+  const release = { name: null, unreadable: false };
+  // True when the issue's own value was taken into the scope the searches use.
+  const narrowBy = (field) => {
+    const narrowed = parseGateInput({ ...scope, [field]: ctx[field] }); // throws on characters kept out of queries
+    if (!narrowed[field]) return false;
+    scope = narrowed;
+    return true;
+  };
   for (const field of ['releaseTag', 'serviceName']) {
-    if (ctx[field]) {
+    // A fix version with an empty name is still a fix version; an empty service is no service.
+    const present = field === 'releaseTag' ? typeof ctx[field] === 'string' : Boolean(ctx[field]);
+    if (present) {
+      let used = false;
+      let rejected = false;
       try {
-        scope = parseGateInput({ ...scope, [field]: ctx[field] });
+        used = narrowBy(field);
       } catch {
+        rejected = true;
+      }
+      if (rejected || (field === 'releaseTag' && !used)) {
         // The issue's value has characters the gate will not put in a query: check wider instead.
         notes.push({ rule: 'SCOPE', message: `The issue's ${field} could not be used, so the check was not narrowed by it.` });
+      }
+      if (field === 'releaseTag' && !used) {
+        release.name = releaseName(ctx.releaseTag) || null;
+        release.unreadable = release.name === null;
       }
     }
     if (asked[field] && asked[field] !== scope[field]) {
       notes.push({ rule: 'SCOPE', message: `${field} "${asked[field]}" was ignored: for an issue, the gate uses the issue's own value.` });
     }
   }
-  return { scope, notes };
+  if (scope.releaseTag) release.name = scope.releaseTag;
+  return { scope, notes, release };
 }
 
 /**
@@ -56,9 +82,16 @@ async function resolveScope(rawInput, reader) {
  * set it, so every surface that reports on a release counts every open item.
  */
 export async function runGate(rawInput, { reader, now = new Date(), excludeIssueKey = null }) {
-  const { scope, notes } = await resolveScope(rawInput, reader);
+  const { scope, notes, release } = await resolveScope(rawInput, reader);
   const target = gateTarget(scope);
   const storedPolicy = await loadStoredPolicy();
+  if (policyVariableUnreadable()) {
+    notes.push({
+      rule: 'POLICY_CONFIG',
+      message:
+        'The SHIPFENCE_POLICY variable could not be read: it is not a JSON object. Nothing in it is applied. Change freezes and the unfinished-work limit block unless a saved policy sets them.',
+    });
+  }
   const { policy } = normalizePolicy(storedPolicy);
 
   const baseUrl = await jiraBaseUrl(reader);
@@ -73,7 +106,7 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
   const result = evaluateGate({
     target,
     serviceName: scope.serviceName,
-    releaseTag: scope.releaseTag,
+    releaseTag: release.name,
     gatedIssueKey: scope.issueKey,
     policy: storedPolicy,
     now,
@@ -85,6 +118,7 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
       jira: { ok: blockers.ok, error: blockers.error },
       incidents: { ok: incidents.ok, error: incidents.error, notApplicable: incidents.notApplicable === true },
       confluence: { ok: runbooks.ok, error: runbooks.error },
+      release: release.unreadable ? { ok: false, error: 'the fix version name has no usable characters' } : { ok: true },
     },
   });
 
@@ -98,7 +132,8 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
  * `canEdit(issueKey)` is required: each entry point must prove the person may do this.
  * The override is bound to the failures blocking the gate right now, as read from the
  * issue's own scope, so it cannot be recorded on a gate that is not blocked and never
- * excuses a later, new failure.
+ * excuses a later, new failure. It is refused whenever the gate result says `canOverride`
+ * is false, before anything is posted or stored.
  *
  * The Jira comment is posted before the record is stored. If storing fails, the gate stays
  * closed (fail safe) rather than an override existing with no audit trail.
@@ -109,6 +144,16 @@ export async function recordOverride(rawInput, { reader, writer, canEdit, now = 
     throw new ForbiddenError(`You do not have permission to record an override on ${issueKey}.`);
   }
   const gate = await runGate({ issueKey }, { reader, now });
+  // The engine's `canOverride` is the one decision. Without this check, an override recorded
+  // while a policy value is invalid or a source is unreadable would be stored, blocked for
+  // now, and would start excusing the other failures once that was repaired.
+  const refusal = overrideRefusal(gate);
+  if (refusal) {
+    const err = new Error(`Invalid override: ${refusal}.`);
+    err.code = 'INVALID_OVERRIDE';
+    err.details = [refusal];
+    throw err;
+  }
   const override = buildOverride(
     {
       target: issueKey,

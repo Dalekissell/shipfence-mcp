@@ -20,6 +20,9 @@ import {
   evaluateReleaseScope,
   NEVER_COVERABLE,
   ENGINE_VERSION,
+  overrideRefusal,
+  releaseName,
+  RELEASE_NAME_MAX,
 } from '../src/policy/engine.js';
 import { readFileSync } from 'node:fs';
 import { normalizePolicy, DEFAULT_POLICY, LIMITS, FAIL_CLOSED_KEYS } from '../src/policy/defaults.js';
@@ -594,6 +597,15 @@ describe('freeze window validation', () => {
       assert.equal(valid([win('a', '2026-01-01T00:00:00Z', bad)]), false, `to ${String(bad)}`);
     }
   });
+  test('times are UTC instants ending in Z: an offset is rejected, +00:00 and -00:00 included', () => {
+    const at = (from, to = '2026-12-21T00:00:00Z') => valid([win('a', from, to)]);
+    assert.equal(at('2026-12-20T00:00:00Z'), true);
+    for (const offset of ['+00:00', '-00:00', '+0000', '+00', '+01:00', '-05:00', ' Z', 'z', '']) {
+      assert.equal(at(`2026-12-20T00:00:00${offset}`), false, `from ${offset}`);
+      assert.equal(at('2026-12-20T00:00:00Z', `2026-12-21T00:00:00${offset}`), false, `to ${offset}`);
+    }
+    assert.deepEqual(normalizePolicy({ freezeWindows: [win('a', '2026-12-20T00:00:00+00:00', '2026-12-21T00:00:00Z')] }).blocking, ['freezeWindows']);
+  });
   test('ids and names are limited to their character sets and lengths', () => {
     const w = (over) => [{ ...win('a', '2026-12-20T00:00:00Z', '2026-12-21T00:00:00Z'), ...over }];
     for (const id of ['', 'A', 'has space', 'ünï', 'x'.repeat(33), 5, null]) assert.equal(valid(w({ id })), false, `id ${String(id)}`);
@@ -779,6 +791,67 @@ describe('Rule 5 RELEASE_SCOPE_COMPLETE', () => {
     assert.deepEqual(scopeRule(r).evidence.map((e) => e.id), ['A-2']);
     assert.equal(scopeRule(run(0, [inV1('A-1', { statusCategory: 'Done' })])).status, 'PASS');
   });
+  test('the gated issue is left out by its whole key: A-1 does not hide A-10, and A-10 does not hide A-1', () => {
+    const both = [inV1('A-1'), inV1('A-10')];
+    const gatedA1 = run(0, both, { gatedIssueKey: 'A-1' });
+    assert.deepEqual([scopeRule(gatedA1).status, scopeRule(gatedA1).code], ['BLOCK', 'UNFINISHED_WORK']);
+    assert.deepEqual(scopeRule(gatedA1).evidence.map((e) => e.id), ['A-10']);
+    const gatedA10 = run(0, both, { gatedIssueKey: 'A-10' });
+    assert.deepEqual([scopeRule(gatedA10).status, scopeRule(gatedA10).code], ['BLOCK', 'UNFINISHED_WORK']);
+    assert.deepEqual(scopeRule(gatedA10).evidence.map((e) => e.id), ['A-1']);
+    // Neither a longer nor a shorter key than any open issue hides anything.
+    assert.deepEqual(scopeRule(run(0, both, { gatedIssueKey: 'A-100' })).evidence.map((e) => e.id), ['A-1', 'A-10']);
+    assert.deepEqual(scopeRule(run(0, both, { gatedIssueKey: 'A-' })).evidence.map((e) => e.id), ['A-1', 'A-10']);
+  });
+  test('a fix version counts only on a full-name match: v1 does not count v1.1, and v1.1 does not count v1', () => {
+    const onV11 = inV1('A-1', { fixVersions: ['v1.1'] });
+    const forV1 = run(0, [onV11]);
+    assert.deepEqual([scopeRule(forV1).status, scopeRule(forV1).code], ['PASS', 'OK']);
+    assert.equal(scopeRule(forV1).message, '0 unfinished issue(s) in release "v1", within the limit of 0.');
+    const forV11 = evaluateGate(cleanInput({ releaseTag: 'v1.1', policy: { maxUnfinishedIssues: 0 }, issues: [inV1('A-2')] }));
+    assert.deepEqual([scopeRule(forV11).status, scopeRule(forV11).code], ['PASS', 'OK']);
+    assert.equal(scopeRule(forV11).message, '0 unfinished issue(s) in release "v1.1", within the limit of 0.');
+    // Each still counts its own.
+    assert.deepEqual(scopeRule(run(0, [onV11, inV1('A-2')])).evidence.map((e) => e.id), ['A-2']);
+    for (const near of ['v', 'v10', '1', ' v1x', 'v1-', 'xv1']) assert.equal(scopeRule(run(0, [inV1('A-1', { fixVersions: [near] })])).code, 'OK', near);
+  });
+  test('a release name is cleaned the same way on both sides, capped at 255 characters, and never empty in a message', () => {
+    assert.equal(RELEASE_NAME_MAX, 255);
+    assert.equal(releaseName('  2.0 (hotfix) "q" \\ x  '), '2.0 (hotfix) "q" \\ x');
+    assert.equal(releaseName('v\u00001\u0007\n.\u007f\u009f2\u2028\u202e\u2066'), 'v1.2');
+    assert.equal(releaseName('x'.repeat(300)).length, 255);
+    assert.equal([...releaseName('\u{1F680}'.repeat(300))].length, 255); // never half a character
+    for (const none of ['', '   ', '\u0000\u0001', '\n\t', null, undefined, 5, ['v1'], { name: 'v1' }]) assert.equal(releaseName(none), '', JSON.stringify(none));
+
+    const name = '2.0 (hotfix) "q" \\ x';
+    const r = evaluateGate(cleanInput({ releaseTag: name, policy: { maxUnfinishedIssues: 0 }, issues: [inV1('A-1', { fixVersions: [name.toUpperCase()] }), inV1('A-2', { fixVersions: ['2.0'] })] }));
+    assert.equal(scopeRule(r).message, `1 unfinished issue(s) in release "${name}"; policy allows 0.`);
+    assert.deepEqual(scopeRule(r).evidence.map((e) => e.id), ['A-1']);
+
+    const long = `${'r'.repeat(254)}AB${'c'.repeat(44)}`; // 300 characters
+    const capped = evaluateGate(cleanInput({ releaseTag: long, policy: { maxUnfinishedIssues: 0 }, issues: [inV1('A-1', { fixVersions: [long] }), inV1('A-2', { fixVersions: [`${'r'.repeat(253)}XAB`] })] }));
+    assert.deepEqual(scopeRule(capped).evidence.map((e) => e.id), ['A-1']);
+    assert.equal(scopeRule(capped).message, `1 unfinished issue(s) in release "${'r'.repeat(254)}A"; policy allows 0.`);
+
+    const dirty = evaluateGate(cleanInput({ releaseTag: 'v1\u0000\n (rc)\u202e', policy: { maxUnfinishedIssues: 0 }, issues: [inV1('A-1', { fixVersions: ['v1 (rc)'] }), inV1('A-2', { fixVersions: ['v1\u0000\n (rc)\u202e'] })] }));
+    assert.equal(scopeRule(dirty).message, '2 unfinished issue(s) in release "v1 (rc)"; policy allows 0.');
+  });
+  test('a fix version with no usable name is unreadable, never "no release": it fails closed like any source', () => {
+    for (const input of [{ releaseTag: '\u0000\u0001' }, { releaseTag: '   ' }, { releaseTag: null, sources: { release: { ok: false, error: 'the fix version name has no usable characters' } } }]) {
+      const closed = evaluateGate(cleanInput({ ...input, policy: { maxUnfinishedIssues: 0 }, issues: [] }));
+      assert.deepEqual([scopeRule(closed).status, scopeRule(closed).code], ['BLOCK', 'SOURCE_UNAVAILABLE'], JSON.stringify(input));
+      assert.equal(scopeRule(closed).message, 'Could not verify: release lookup failed (the fix version name has no usable characters).');
+      assert.equal(closed.verdict, 'BLOCK');
+      assert.equal(closed.canOverride, false);
+      assert.deepEqual(coverageFor(closed.rules), []);
+      const open = evaluateGate(cleanInput({ ...input, policy: { maxUnfinishedIssues: 0, failClosed: false }, issues: [] }));
+      assert.deepEqual([scopeRule(open).status, scopeRule(open).code], ['WARN', 'SOURCE_UNAVAILABLE'], JSON.stringify(input));
+      // With no limit set the rule is off, so there is nothing to verify.
+      assert.equal(scopeRule(evaluateGate(cleanInput({ ...input, issues: [] }))).code, 'RELEASE_SCOPE_NOT_CHECKED');
+    }
+    // An invalid limit is still reported first.
+    assert.equal(scopeRule(evaluateGate(cleanInput({ releaseTag: '\u0000', policy: { maxUnfinishedIssues: 'x' } }))).code, 'POLICY_INVALID');
+  });
   test('a blocker in the release counts for both rules', () => {
     const r = run(0, [inV1('A-1', { priority: 'Highest' })]);
     assert.deepEqual(r.failedRules.map((f) => f.rule), ['NO_OPEN_BLOCKERS', 'RELEASE_SCOPE_COMPLETE']);
@@ -914,6 +987,28 @@ describe('canOverride is decided once, by the engine', () => {
       ['blocker and an invalid policy value', cleanInput({ issues: [A1], policy: { maxUnfinishedIssues: 'x' } }), false],
     ];
     for (const [name, input, expected] of cases) assert.equal(evaluateGate(input).canOverride, expected, name);
+  });
+  test('overrideRefusal gives the reason in plain words whenever canOverride is false, and nothing when it is true', () => {
+    const why = (input) => overrideRefusal(evaluateGate(input));
+    assert.equal(why(cleanInput({ issues: [A1] })), null);
+    assert.equal(why(cleanInput({ policy: { freezeWindows: [HOLIDAY] } })), null);
+    assert.match(why(cleanInput()), /^nothing to override: the gate is not blocked$/);
+    assert.match(why(cleanInput({ docs: [{ id: 'd', title: 'rb', lastUpdated: daysAgo(45) }] })), /not blocked/);
+    assert.match(why(cleanInput({ issues: [A1], policy: { allowOverrides: false } })), /^overrides are disabled by policy$/);
+    assert.match(why(cleanInput({ issues: [A1], overrides: [cover(COVER)] })), /already covers/);
+    assert.match(why(cleanInput({ issues: [A1], policy: { maxUnfinishedIssues: 'x' } })), /^a stored policy value is not valid/);
+    assert.match(why(cleanInput({ issues: [A1], policy: { freezeWindows: 'none' } })), /^a stored policy value is not valid/);
+    assert.match(why(cleanInput({ issues: [A1], sources: { confluence: { ok: false } } })), /^a source could not be read/);
+    const both = why(cleanInput({ issues: [A1], policy: { freezeWindows: 'none' }, sources: { jira: { ok: false } } }));
+    assert.match(both, /a stored policy value is not valid.*; a source could not be read/);
+    // An unreadable source that only warns does not stop an override of a real blocker.
+    assert.equal(why(cleanInput({ issues: [A1], sources: { confluence: { ok: false } }, policy: { failClosed: false } })), null);
+    // It follows canOverride and nothing else: every situation, and anything that is not a result.
+    for (const { name, input } of V1_SITUATIONS) {
+      const r = evaluateGate(input);
+      assert.equal(overrideRefusal(r) === null, r.canOverride === true, name);
+    }
+    for (const odd of [null, undefined, {}, { canOverride: 'true' }, { canOverride: 1, rules: [] }]) assert.equal(typeof overrideRefusal(odd), 'string', JSON.stringify(odd));
   });
   test('canOverride agrees with coverageFor: true exactly when a full override could be built', () => {
     for (const { name, input } of V1_SITUATIONS) {

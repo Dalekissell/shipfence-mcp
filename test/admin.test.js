@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 
 import { readFileSync } from 'node:fs';
-import { parsePolicyForm, parseFreezeWindows, validatePolicy, diffPolicy, historyKey, sortHistory, newWindowId, withWindowIds } from '../src/policy/admin.js';
+import { parsePolicyForm, parseFreezeWindows, validatePolicy, diffPolicy, describeInvalid, historyKey, sortHistory, newWindowId, applyWindowOperation } from '../src/policy/admin.js';
 import { PRESETS, applyPreset } from '../src/policy/presets.js';
 import { DEFAULT_POLICY, normalizePolicy } from '../src/policy/defaults.js';
 
@@ -99,28 +99,80 @@ describe('form parsing for the version 2 settings', () => {
     assert.equal(parseFreezeWindows('x'), 'x');
     assert.equal(parseFreezeWindows(''), ''); // only the policy form reads empty text as "no windows"
   });
-  test('a new window gets an id from its name and the time, and an id is never reused', () => {
+  test('a window id is made from the name, the time and what the window says, so it is never reused', () => {
     const now = '2026-12-10T12:00:00.000Z';
-    const id = newWindowId('Holiday freeze (EU)!', now);
-    assert.match(id, /^holiday-freeze-eu-[a-z0-9]{8,9}$/);
+    const eu = { name: 'Holiday freeze (EU)!', from: HOLIDAY.from, to: HOLIDAY.to };
+    const id = newWindowId(eu, now);
+    assert.match(id, /^holiday-free-[a-z0-9]{8,9}-[a-z0-9]{1,7}$/);
     assert.match(id, /^[a-z0-9-]{1,32}$/);
-    assert.notEqual(newWindowId('Holiday freeze (EU)!', '2026-12-10T12:00:00.001Z'), id);
-    assert.equal(newWindowId('Holiday freeze (EU)!', now, [id]), `${id}-2`);
-    assert.equal(newWindowId('Holiday freeze (EU)!', now, [id, `${id}-2`]), `${id}-3`);
-    for (const name of ['', '!!!', undefined, 'x'.repeat(60), 'Ünïcode name', '-- --']) {
-      assert.match(newWindowId(name, now, [newWindowId(name, now)]), /^[a-z0-9][a-z0-9-]{0,31}$/, String(name));
+    // Made again later: a new id. Same name and moment but other times: a new id.
+    assert.notEqual(newWindowId(eu, '2026-12-10T12:00:00.001Z'), id);
+    assert.notEqual(newWindowId({ ...eu, to: '2027-01-03T00:00:00.000Z' }, now), id);
+    assert.notEqual(newWindowId({ ...eu, from: '2026-12-21T00:00:00.000Z' }, now), id);
+    assert.notEqual(newWindowId({ ...eu, name: 'Holiday freeze (US)!' }, now), id);
+    // The same instant in another spelling is the same window.
+    assert.equal(newWindowId({ ...eu, from: '2026-12-20T00:00Z' }, now), id);
+    assert.equal(newWindowId(eu, now, [id]), `${id}-2`);
+    assert.equal(newWindowId(eu, now, [id, `${id}-2`]), `${id}-3`);
+    for (const name of ['', '!!!', undefined, 'x'.repeat(60), 'Ünïcode name', '-- --', 7]) {
+      const w = { name, from: 'soon', to: null };
+      assert.match(newWindowId(w, now, [newWindowId(w, now)]), /^[a-z0-9][a-z0-9-]{0,31}$/, String(name));
+    }
+    for (const odd of [null, undefined, 'x', []]) assert.match(newWindowId(odd, now), /^window-[a-z0-9]+-[a-z0-9]+$/);
+  });
+});
+
+describe('one freeze window change at a time', () => {
+  const now = '2026-12-10T12:00:00.000Z';
+  const audit = { name: AUDIT.name, from: AUDIT.from, to: AUDIT.to };
+
+  test('add: the id is made here, the text is trimmed, and the stored windows are kept', () => {
+    const { windows, replaced } = applyWindowOperation([HOLIDAY], { op: 'add', window: { name: ' Audit freeze ', from: ` ${AUDIT.from} `, to: AUDIT.to } }, now);
+    assert.equal(replaced, null);
+    assert.equal(windows[0], HOLIDAY);
+    assert.deepEqual(windows[1], { id: newWindowId(audit, now), ...audit });
+    assert.equal(validatePolicy({ ...DEFAULTS, freezeWindows: windows }).freezeWindows.length, 2);
+  });
+  test('a window sent with an id of its own, or with any other extra field, is refused', () => {
+    for (const window of [{ ...audit, id: 'holiday' }, { ...audit, id: '' }, { ...audit, effect: 'warn' }, { name: 'x', from: AUDIT.from }, 'audit', null, [audit]]) {
+      for (const operation of [{ op: 'add', window }, { op: 'edit', id: 'holiday', window }]) {
+        assert.throws(() => applyWindowOperation([HOLIDAY], operation, now), (e) => e.code === 'INVALID_POLICY' && e.invalid.join() === 'freezeWindows', JSON.stringify(operation));
+      }
     }
   });
-  test('withWindowIds fills in missing ids only, and leaves anything unexpected for validation', () => {
-    const now = '2026-12-10T12:00:00.000Z';
-    const fresh = { name: 'Audit freeze', from: AUDIT.from, to: AUDIT.to };
-    const out = withWindowIds([HOLIDAY, fresh, { ...fresh, id: '' }], now);
-    assert.equal(out[0], HOLIDAY);
-    assert.match(out[1].id, /^audit-freeze-[a-z0-9]+$/);
-    assert.equal(out[2].id, `${out[1].id}-2`);
-    assert.deepEqual(validatePolicy({ ...DEFAULTS, freezeWindows: out }).freezeWindows.length, 3);
-    for (const odd of ['x', null, undefined, 5, { a: 1 }]) assert.equal(withWindowIds(odd, now), odd);
-    assert.deepEqual(withWindowIds([null, 'x', { id: 7, name: 'n' }], now), [null, 'x', { id: 7, name: 'n' }]);
+  test('edit: the id only says which stored window; the edited window gets a new id in the same place', () => {
+    const { windows, replaced } = applyWindowOperation([HOLIDAY, AUDIT], { op: 'edit', id: 'holiday', window: { name: HOLIDAY.name, from: HOLIDAY.from, to: '2027-01-05T00:00:00.000Z' } }, now);
+    assert.notEqual(windows[0].id, 'holiday');
+    assert.deepEqual(replaced, { from: 'holiday', to: windows[0].id });
+    assert.deepEqual({ ...windows[0], id: 'holiday' }, { ...HOLIDAY, to: '2027-01-05T00:00:00.000Z' });
+    assert.equal(windows[1], AUDIT);
+    const renamed = applyWindowOperation([HOLIDAY], { op: 'edit', id: 'holiday', window: { name: 'Winter freeze', from: HOLIDAY.from, to: HOLIDAY.to } }, now);
+    assert.notEqual(renamed.windows[0].id, 'holiday');
+  });
+  test('edit with nothing changed keeps the window and its id', () => {
+    const stored = [HOLIDAY];
+    const out = applyWindowOperation(stored, { op: 'edit', id: 'holiday', window: { name: ' Holiday freeze ', from: '2026-12-20T00:00Z', to: HOLIDAY.to } }, now);
+    assert.equal(out.windows, stored);
+    assert.equal(out.replaced, null);
+  });
+  test('delete removes that window only', () => {
+    assert.deepEqual(applyWindowOperation([HOLIDAY, AUDIT], { op: 'delete', id: 'holiday' }, now), { windows: [AUDIT], replaced: null });
+  });
+  test('edit or delete of an id that is not stored is refused: nothing is created under a chosen id', () => {
+    for (const id of ['gone', '', undefined, null, 7, ['holiday'], { id: 'holiday' }]) {
+      for (const operation of [{ op: 'delete', id }, { op: 'edit', id, window: audit }]) {
+        assert.throws(() => applyWindowOperation([HOLIDAY], operation, now), (e) => e.code === 'INVALID_POLICY' && /no longer in the stored policy/.test(e.message), JSON.stringify(operation));
+      }
+    }
+  });
+  test('anything that is not one known operation is refused, a whole list included', () => {
+    for (const operation of [undefined, null, 'add', [HOLIDAY], [], { windows: [] }, { op: 'replace', windows: [] }, { op: 'clear' }, { op: ['add'], window: audit }]) {
+      assert.throws(() => applyWindowOperation([HOLIDAY], operation, now), (e) => e.code === 'INVALID_POLICY' && e.invalid.join() === 'freezeWindows', JSON.stringify(operation));
+    }
+  });
+  test('a stored value that is not a list counts as no windows', () => {
+    assert.equal(applyWindowOperation('none', { op: 'add', window: audit }, now).windows.length, 1);
+    assert.throws(() => applyWindowOperation(undefined, { op: 'delete', id: 'holiday' }, now), /no longer in the stored policy/);
   });
 });
 
@@ -134,6 +186,31 @@ describe('policy diff and history', () => {
     ]);
     // The same windows in another order is not a change.
     assert.deepEqual(diffPolicy({ ...DEFAULTS, freezeWindows: [HOLIDAY, AUDIT] }, { ...DEFAULTS, freezeWindows: [AUDIT, HOLIDAY] }), []);
+  });
+  test('an edit that gave a window a new id reads as one change, not a delete and an add', () => {
+    const moved = { ...HOLIDAY, id: 'holiday-2', to: '2027-01-05T00:00:00.000Z' };
+    const before = { ...DEFAULTS, freezeWindows: [HOLIDAY, AUDIT] };
+    const after = { ...DEFAULTS, freezeWindows: [moved, AUDIT] };
+    assert.deepEqual(diffPolicy(before, after, { replaced: { from: 'holiday', to: 'holiday-2' } }), [{ key: 'freezeWindows', change: 'changed', from: HOLIDAY, to: moved }]);
+    assert.deepEqual(diffPolicy(before, after), [
+      { key: 'freezeWindows', change: 'added', window: moved },
+      { key: 'freezeWindows', change: 'removed', window: HOLIDAY },
+    ]);
+    // A hint that does not match the two lists is ignored.
+    assert.deepEqual(diffPolicy(before, after, { replaced: { from: 'audit', to: 'holiday-2' } }).map((c) => c.change), ['added', 'removed']);
+  });
+  test('a replaced invalid value is always listed, described by type and never repeated', () => {
+    const raw = { freezeWindows: [{ id: 'x', name: 'SECRET-NAME', from: 'soon', to: 'later' }, 'SECRET-TEXT'], maxUnfinishedIssues: 'SECRET-LIMIT', maxStaleDocDays: 0 };
+    const { policy: before, invalid } = normalizePolicy(raw);
+    assert.deepEqual(diffPolicy(before, DEFAULTS), []); // the old comparison saw no change at all
+    const changes = diffPolicy(before, DEFAULTS, { raw, invalid });
+    assert.deepEqual(changes, [
+      { key: 'maxStaleDocDays', change: 'invalid-replaced', was: 'a number', to: 30 },
+      { key: 'freezeWindows', change: 'invalid-replaced', was: 'a list of 2 item(s)', to: [] },
+      { key: 'maxUnfinishedIssues', change: 'invalid-replaced', was: 'text', to: null },
+    ]);
+    assert.ok(!JSON.stringify(changes).includes('SECRET'));
+    assert.deepEqual([null, undefined, [], ['a'], 'x', 3, true, { a: 1 }].map(describeInvalid), ['empty', 'empty', 'a list of 0 item(s)', 'a list of 1 item(s)', 'text', 'a number', 'true or false', 'an object']);
   });
   test('the release limit is diffed like any plain setting, null included', () => {
     assert.deepEqual(diffPolicy(DEFAULTS, { ...DEFAULTS, maxUnfinishedIssues: 0 }), [{ key: 'maxUnfinishedIssues', from: null, to: 0 }]);
@@ -465,11 +542,15 @@ describe('admin resolver: presets, the release limit and change freeze windows',
     assert.equal(store.get('policy:v1').maxUnfinishedIssues, null);
   });
 
+  const op = (operation, accountId) => invoke('saveFreezeWindows', { operation }, accountId);
+  const add = (over = {}, accountId) => op({ op: 'add', window: fresh(over) }, accountId);
+  const windowsOf = (res) => res.data.policy.freezeWindows;
+
   test('adding a freeze window gives it an id, stores it in UTC and records who added it', async () => {
-    const res = await invoke('saveFreezeWindows', { windows: [fresh()] });
+    const res = await add();
     assert.equal(res.ok, true);
-    const [w] = res.data.policy.freezeWindows;
-    assert.match(w.id, /^holiday-freeze-[a-z0-9]+$/);
+    const [w] = windowsOf(res);
+    assert.match(w.id, /^holiday-free-[a-z0-9]+-[a-z0-9]+$/);
     assert.deepEqual(w, { id: w.id, name: 'Holiday freeze', from: '2026-12-20T00:00:00.000Z', to: '2027-01-02T00:00:00.000Z' });
     assert.deepEqual(store.get('policy:v1').freezeWindows, [w]);
     assert.equal(res.data.history.length, 1);
@@ -477,92 +558,180 @@ describe('admin resolver: presets, the release limit and change freeze windows',
     assert.deepEqual(res.data.history[0].changes, [{ key: 'freezeWindows', change: 'added', window: w }]);
   });
 
-  test('editing keeps the id; deleting removes the window; each is recorded', async () => {
-    const [w] = (await invoke('saveFreezeWindows', { windows: [fresh()] })).data.policy.freezeWindows;
+  test('padded text is trimmed on the way in: the stored window has clean values', async () => {
+    const res = await add({ name: '  Holiday freeze  ', from: ' 2026-12-20T00:00Z ', to: '\t2027-01-02T00:00:00Z\n' });
+    assert.equal(res.ok, true, JSON.stringify(res));
+    const [w] = store.get('policy:v1').freezeWindows;
+    assert.deepEqual({ name: w.name, from: w.from, to: w.to }, { name: 'Holiday freeze', from: '2026-12-20T00:00:00.000Z', to: '2027-01-02T00:00:00.000Z' });
     await tick();
-    const edited = await invoke('saveFreezeWindows', { windows: [{ ...w, to: '2027-01-05T00:00:00.000Z' }] });
-    assert.equal(edited.data.policy.freezeWindows[0].id, w.id);
-    assert.deepEqual(edited.data.history[0].changes, [{ key: 'freezeWindows', change: 'changed', from: w, to: { ...w, to: '2027-01-05T00:00:00.000Z' } }]);
+    const edited = await op({ op: 'edit', id: w.id, window: { name: ' Winter freeze ', from: ` ${w.from} `, to: ` ${w.to} ` } });
+    assert.equal(store.get('policy:v1').freezeWindows[0].name, 'Winter freeze');
+    assert.equal(edited.ok, true);
+  });
+
+  test('editing gives the window a new id; deleting removes it; each is recorded as one change', async () => {
+    const [w] = windowsOf(await add());
     await tick();
-    const removed = await invoke('saveFreezeWindows', { windows: [] });
-    assert.deepEqual(removed.data.policy.freezeWindows, []);
-    assert.deepEqual(removed.data.history[0].changes, [{ key: 'freezeWindows', change: 'removed', window: { ...w, to: '2027-01-05T00:00:00.000Z' } }]);
+    const edited = await op({ op: 'edit', id: w.id, window: { name: w.name, from: w.from, to: '2027-01-05T00:00:00.000Z' } });
+    const [moved] = windowsOf(edited);
+    assert.notEqual(moved.id, w.id);
+    assert.deepEqual(moved, { ...w, id: moved.id, to: '2027-01-05T00:00:00.000Z' });
+    assert.deepEqual(edited.data.history[0].changes, [{ key: 'freezeWindows', change: 'changed', from: w, to: moved }]);
+    await tick();
+    const same = await op({ op: 'edit', id: moved.id, window: { name: moved.name, from: moved.from, to: moved.to } });
+    assert.deepEqual(windowsOf(same), [moved]); // nothing changed: same id, nothing recorded
+    assert.equal(historyKeys().length, 2);
+    const removed = await op({ op: 'delete', id: moved.id });
+    assert.deepEqual(windowsOf(removed), []);
+    assert.deepEqual(removed.data.history[0].changes, [{ key: 'freezeWindows', change: 'removed', window: moved }]);
     assert.equal(historyKeys().length, 3);
   });
 
   test('a window deleted and added again under the same name gets a new id, so an old override cannot cover it', async () => {
-    const [first] = (await invoke('saveFreezeWindows', { windows: [fresh()] })).data.policy.freezeWindows;
-    await invoke('saveFreezeWindows', { windows: [] });
+    const [first] = windowsOf(await add());
+    await op({ op: 'delete', id: first.id });
     await tick();
-    const [second] = (await invoke('saveFreezeWindows', { windows: [fresh()] })).data.policy.freezeWindows;
+    const [second] = windowsOf(await add());
     assert.notEqual(second.id, first.id);
+  });
+
+  test('the client never chooses an id: a deleted id cannot be brought back for a different window', async () => {
+    const [old] = windowsOf(await add());
+    await op({ op: 'delete', id: old.id });
+    const other = { name: 'Audit freeze', from: '2027-02-01T09:00:00Z', to: '2027-02-05T17:00:00Z' };
+    // As the new window's id, as an edit of the id that is gone, and as a whole list.
+    for (const operation of [{ op: 'add', window: { ...other, id: old.id } }, { op: 'edit', id: old.id, window: other }, { op: 'add', id: old.id, window: { ...other, id: old.id } }]) {
+      const res = await op(operation);
+      assert.equal(res.ok, false, JSON.stringify(operation));
+      assert.deepEqual(res.invalid, ['freezeWindows']);
+    }
+    assert.equal((await invoke('saveFreezeWindows', { windows: [{ ...other, id: old.id }] })).ok, false);
+    assert.deepEqual(store.get('policy:v1').freezeWindows, []);
+    // An id next to an add is not used either.
+    const [made] = windowsOf(await op({ op: 'add', id: old.id, window: other }));
+    assert.notEqual(made.id, old.id);
+    assert.match(made.id, /^audit-freeze-[a-z0-9]+-[a-z0-9]+$/);
   });
 
   test('a freeze window save changes only the windows: every other stored setting stays', async () => {
     await invoke('savePolicy', { policy: form({ maxStaleDocDays: '7', maxUnfinishedIssues: '2', allowMcpOverrides: false }) });
     const before = store.get('policy:v1');
-    const res = await invoke('saveFreezeWindows', { windows: [fresh()] });
+    const res = await add();
     assert.deepEqual({ ...res.data.policy, freezeWindows: [] }, before);
     assert.equal(res.data.policy.freezeWindows.length, 1);
   });
 
+  test('two admins: a Policy tab loaded before a window was added saves without deleting it', async () => {
+    // Admin A loads the page: no windows yet. A's form will keep saying so.
+    const stale = (await invoke('getPolicy', undefined, 'acc-admin')).data.policy;
+    assert.deepEqual(stale.freezeWindows, []);
+    // Admin B adds a window.
+    const [holiday] = windowsOf(await add({}, 'acc-admin-2'));
+    await tick();
+    // A changes the runbook days and saves, with the old (empty) window list in the payload,
+    // and again with no window list at all.
+    for (const [days, policy] of [['7', { ...form({ maxStaleDocDays: '7' }), freezeWindows: stale.freezeWindows }], ['8', Object.fromEntries(Object.entries(form({ maxStaleDocDays: '8' })).filter(([k]) => k !== 'freezeWindows'))]]) {
+      const saved = await invoke('savePolicy', { policy }, 'acc-admin');
+      assert.equal(saved.ok, true, days);
+      assert.equal(saved.data.policy.maxStaleDocDays, Number(days));
+      assert.deepEqual(saved.data.policy.freezeWindows, [holiday], days);
+      assert.deepEqual(store.get('policy:v1').freezeWindows, [holiday], days);
+      assert.deepEqual(saved.data.history[0].changes.map((c) => c.key), ['maxStaleDocDays'], days);
+      await tick();
+    }
+    // Nothing in a Policy tab payload changes the windows: not other windows, not rubbish.
+    for (const freezeWindows of [[{ id: 'mine', name: 'Mine', from: '2027-03-01T00:00:00Z', to: '2027-03-02T00:00:00Z' }], 'none', null, [{ id: holiday.id, name: 'Renamed', from: holiday.from, to: holiday.to }]]) {
+      const saved = await invoke('savePolicy', { policy: { ...form({ maxStaleDocDays: '8' }), freezeWindows } });
+      assert.equal(saved.ok, true, JSON.stringify(freezeWindows));
+      assert.deepEqual(store.get('policy:v1').freezeWindows, [holiday]);
+    }
+    assert.equal(historyKeys().length, 3); // the add and the two real saves
+  });
+
+  test('two admins: each window change is applied to the stored list, so neither loses the other', async () => {
+    const [a] = windowsOf(await add({ name: 'Holiday freeze' }, 'acc-admin'));
+    await tick();
+    // B's page still shows only A's window. B adds one; A deletes theirs from a page that never saw B's.
+    const afterB = await add({ name: 'Audit freeze', from: '2027-02-01T09:00:00Z', to: '2027-02-05T17:00:00Z' }, 'acc-admin-2');
+    assert.deepEqual(windowsOf(afterB).map((w) => w.name), ['Holiday freeze', 'Audit freeze']);
+    await tick();
+    const afterA = await op({ op: 'delete', id: a.id }, 'acc-admin');
+    assert.deepEqual(windowsOf(afterA).map((w) => w.name), ['Audit freeze']);
+    // Deleting what is already gone is refused and changes nothing.
+    const again = await op({ op: 'delete', id: a.id }, 'acc-admin-2');
+    assert.equal(again.ok, false);
+    assert.match(again.error, /no longer in the stored policy/);
+    assert.deepEqual(store.get('policy:v1').freezeWindows.map((w) => w.name), ['Audit freeze']);
+  });
+
   test('an invalid window rejects the save, names the setting, and nothing is stored or recorded', async () => {
     const bad = [
-      [fresh({ to: '2026-12-19T00:00:00Z' })],
-      [fresh({ from: '20 Dec 2026' })],
-      [fresh({ from: '2026-12-20T00:00:00+02:00' })],
-      [fresh({ name: '' })],
-      [fresh({ effect: 'warn' })],
-      [fresh({ id: 'Bad Id' })],
-      [fresh({ id: 'same' }), fresh({ id: 'same' })],
-      Array.from({ length: 21 }, () => fresh()),
+      { op: 'add', window: fresh({ to: '2026-12-19T00:00:00Z' }) },
+      { op: 'add', window: fresh({ from: '20 Dec 2026' }) },
+      { op: 'add', window: fresh({ from: '2026-12-20T00:00:00+02:00' }) },
+      { op: 'add', window: fresh({ from: '2026-12-20T00:00:00+00:00' }) },
+      { op: 'add', window: fresh({ name: '' }) },
+      { op: 'add', window: fresh({ name: 7 }) },
+      { op: 'add', window: fresh({ effect: 'warn' }) },
+      { op: 'add', window: fresh({ id: 'Bad Id' }) },
+      { op: 'add', window: fresh({ id: 'holiday' }) },
+      { op: 'add', window: [fresh()] },
+      { op: 'add' },
+      { op: 'edit', id: 'nothing', window: fresh() },
+      { op: 'delete', id: 'nothing' },
+      { op: 'delete' },
+      { op: 'replace', windows: [] },
+      [fresh()],
+      [],
       'none',
       '',
       null,
       undefined,
-      { 0: fresh() },
     ];
-    for (const windows of bad) {
-      const res = await invoke('saveFreezeWindows', { windows });
-      assert.equal(res.ok, false, JSON.stringify(windows));
-      assert.deepEqual(res.invalid, ['freezeWindows'], JSON.stringify(windows));
+    for (const operation of bad) {
+      const res = await op(operation);
+      assert.equal(res.ok, false, JSON.stringify(operation));
+      assert.equal(res.code, 'INVALID_POLICY', JSON.stringify(operation));
+      assert.deepEqual(res.invalid, ['freezeWindows'], JSON.stringify(operation));
     }
     assert.equal((await invoke('saveFreezeWindows')).ok, false);
+    assert.equal((await invoke('saveFreezeWindows', { windows: [fresh()] })).ok, false); // the old whole-list call
     assert.equal(store.size, 0);
   });
 
   test('the list holds 20 windows; the 21st is rejected and the 20 stay', async () => {
-    const twenty = Array.from({ length: 20 }, (_, i) => fresh({ id: `w-${i}` }));
-    assert.equal((await invoke('saveFreezeWindows', { windows: twenty })).ok, true);
-    const res = await invoke('saveFreezeWindows', { windows: [...twenty, fresh()] });
+    store.set('policy:v1', { freezeWindows: Array.from({ length: 20 }, (_, i) => ({ id: `w-${i}`, name: 'Holiday freeze', from: '2026-12-20T00:00:00.000Z', to: '2027-01-02T00:00:00.000Z' })) });
+    const res = await add();
     assert.equal(res.ok, false);
+    assert.deepEqual(res.invalid, ['freezeWindows']);
+    assert.equal(store.get('policy:v1').freezeWindows.length, 20);
+    assert.equal((await op({ op: 'delete', id: 'w-0' })).ok, true);
+    assert.equal((await add()).ok, true);
     assert.equal(store.get('policy:v1').freezeWindows.length, 20);
   });
 
   test('a non-admin cannot change freeze windows, and a failed admin check changes nothing', async () => {
     isAdmin = false;
-    const res = await invoke('saveFreezeWindows', { windows: [fresh()] }, 'acc-dev');
+    const res = await add({}, 'acc-dev');
     assert.equal(res.ok, false);
     assert.equal(res.code, 'FORBIDDEN');
     isAdmin = true;
     permissionDown = true;
-    assert.equal((await invoke('saveFreezeWindows', { windows: [fresh()] })).ok, false);
+    assert.equal((await add()).ok, false);
     assert.equal(store.size, 0);
   });
 
   test('the recorder of a freeze window change comes from the platform context, not the payload', async () => {
-    const res = await invoke('saveFreezeWindows', { windows: [fresh()], by: 'acc-other', accountId: 'acc-other' });
+    const res = await invoke('saveFreezeWindows', { operation: { op: 'add', window: fresh(), by: 'acc-other' }, by: 'acc-other', accountId: 'acc-other' });
     assert.equal(res.data.history[0].by, 'acc-admin');
   });
 
   test('the freeze change is recorded before it is stored', async () => {
     failSetOn = 'policy-history:v1:';
-    const res = await invoke('saveFreezeWindows', { windows: [] });
-    assert.equal(res.ok, true); // no change, so nothing to record
-    const add = await invoke('saveFreezeWindows', { windows: [fresh()] });
-    assert.equal(add.ok, false);
-    assert.equal(add.error, 'ShipFence could not complete the request. Try again.');
-    assert.equal(store.has('policy:v1') && store.get('policy:v1').freezeWindows.length > 0, false);
+    const res = await add();
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'ShipFence could not complete the request. Try again.');
+    assert.equal(store.has('policy:v1'), false);
   });
 
   test('an invalid stored value for a new key is reported as blocking, and the page still loads', async () => {
@@ -577,19 +746,20 @@ describe('admin resolver: presets, the release limit and change freeze windows',
 
   test('a freeze window save never replaces another invalid stored value on the side: it is rejected by name', async () => {
     process.env.SHIPFENCE_POLICY = JSON.stringify({ maxUnfinishedIssues: 'many' });
-    const res = await invoke('saveFreezeWindows', { windows: [fresh()] });
+    const res = await add();
     assert.equal(res.ok, false);
     assert.deepEqual(res.invalid, ['maxUnfinishedIssues']);
     assert.equal(store.size, 0);
     assert.deepEqual((await invoke('getPolicy')).data.blocking, ['maxUnfinishedIssues']);
   });
 
-  test('saving valid windows replaces an invalid stored list, and saving the policy clears every invalid value', async () => {
+  test('adding a window replaces an invalid stored list, and saving the policy clears every invalid value', async () => {
     process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none' });
     assert.deepEqual((await invoke('getPolicy')).data.blocking, ['freezeWindows']);
-    const fixed = await invoke('saveFreezeWindows', { windows: [fresh()] });
+    const fixed = await add();
     assert.equal(fixed.ok, true);
     assert.deepEqual(fixed.data.blocking, []);
+    assert.deepEqual(fixed.data.history[0].changes, [{ key: 'freezeWindows', change: 'invalid-replaced', was: 'text', to: windowsOf(fixed) }]);
     store.clear();
     process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none', maxUnfinishedIssues: 'many' });
     const saved = await invoke('savePolicy', { policy: form() });
@@ -598,10 +768,76 @@ describe('admin resolver: presets, the release limit and change freeze windows',
     assert.deepEqual(saved.data.invalid, []);
   });
 
+  // The reviewer's probe. Every gate was blocking with POLICY_INVALID; a save or a reset of
+  // the defaults over the damaged values shows "no difference" between the fallback and the
+  // new value, and the gates stop blocking. That moment must always leave a record.
+  describe('a gate that stops blocking always leaves a record', () => {
+    const DAMAGED = { freezeWindows: 'broken', maxUnfinishedIssues: 'many' };
+    const codes = async () => {
+      const { evaluateGate } = await import('../src/policy/engine.js');
+      const { loadStoredPolicy } = await import('../src/lib/store.js');
+      const r = evaluateGate({ target: 'project:SHIP', policy: await loadStoredPolicy(), now: '2026-12-10T12:00:00.000Z', issues: [], incidents: [], docs: [{ id: '1', title: 'Rollback runbook', lastUpdated: '2026-12-09T00:00:00.000Z' }] });
+      return r.rules.filter((x) => ['CHANGE_FREEZE', 'RELEASE_SCOPE_COMPLETE'].includes(x.rule)).map((x) => x.code).join();
+    };
+    const REPLACED = [
+      { key: 'freezeWindows', change: 'invalid-replaced', was: 'text', to: [] },
+      { key: 'maxUnfinishedIssues', change: 'invalid-replaced', was: 'text', to: null },
+    ];
+
+    test('saving the defaults over invalid stored values is recorded', async () => {
+      store.set('policy:v1', { ...DAMAGED });
+      assert.equal(await codes(), 'POLICY_INVALID,POLICY_INVALID');
+      const saved = await invoke('savePolicy', { policy: form() });
+      assert.equal(saved.ok, true);
+      assert.equal(await codes(), 'OK,RELEASE_SCOPE_NOT_CHECKED');
+      assert.equal(historyKeys().length, 1);
+      assert.equal(saved.data.history[0].by, 'acc-admin');
+      assert.equal(saved.data.history[0].action, 'save');
+      assert.deepEqual(saved.data.history[0].changes, REPLACED);
+      assert.ok(!JSON.stringify(saved.data.history).includes('broken') && !JSON.stringify(saved.data.history).includes('many'));
+    });
+
+    test('resetting over invalid stored values is recorded', async () => {
+      store.set('policy:v1', { ...DAMAGED });
+      const reset = await invoke('resetPolicy');
+      assert.equal(reset.ok, true);
+      assert.equal(await codes(), 'OK,RELEASE_SCOPE_NOT_CHECKED');
+      assert.equal(reset.data.history[0].action, 'reset');
+      assert.deepEqual(reset.data.history[0].changes, REPLACED);
+    });
+
+    test('if the record cannot be written, the invalid value stays and the gates keep blocking', async () => {
+      store.set('policy:v1', { ...DAMAGED });
+      failSetOn = 'policy-history:v1:';
+      assert.equal((await invoke('savePolicy', { policy: form() })).ok, false);
+      assert.equal((await invoke('resetPolicy')).ok, false);
+      assert.deepEqual(store.get('policy:v1'), DAMAGED);
+      assert.equal(await codes(), 'POLICY_INVALID,POLICY_INVALID');
+    });
+
+    test('an invalid value with a strict default is recorded too, even when the new value equals the fallback', async () => {
+      store.set('policy:v1', { maxStaleDocDays: 0, blockerLabels: [] });
+      const saved = await invoke('savePolicy', { policy: form() });
+      assert.deepEqual(saved.data.history[0].changes, [
+        { key: 'blockerLabels', change: 'invalid-replaced', was: 'a list of 0 item(s)', to: ['security-critical'] },
+        { key: 'maxStaleDocDays', change: 'invalid-replaced', was: 'a number', to: 30 },
+      ]);
+    });
+
+    test('a reset that leaves a value invalid (it comes from the variable) does not claim it was replaced', async () => {
+      process.env.SHIPFENCE_POLICY = JSON.stringify({ maxUnfinishedIssues: 'many' });
+      store.set('policy:v1', { maxStaleDocDays: 7 });
+      const reset = await invoke('resetPolicy');
+      assert.deepEqual(reset.data.history[0].changes, [{ key: 'maxStaleDocDays', from: 7, to: 30 }]);
+      assert.deepEqual(reset.data.blocking, ['maxUnfinishedIssues']);
+    });
+  });
+
   test('reset removes the freeze windows and the release limit, and records each', async () => {
-    await invoke('saveFreezeWindows', { windows: [fresh({ id: 'holiday' })] });
+    await add();
     await tick();
-    await invoke('savePolicy', { policy: { ...form(), freezeWindows: store.get('policy:v1').freezeWindows, maxUnfinishedIssues: '4' } });
+    await invoke('savePolicy', { policy: form({ maxUnfinishedIssues: '4' }) });
+    assert.equal(store.get('policy:v1').freezeWindows.length, 1);
     await tick();
     const res = await invoke('resetPolicy');
     assert.deepEqual(res.data.policy.freezeWindows, []);
@@ -611,12 +847,12 @@ describe('admin resolver: presets, the release limit and change freeze windows',
   });
 
   test('get-policy-rules returns the new settings and engine version 2', async () => {
-    await invoke('saveFreezeWindows', { windows: [fresh({ id: 'holiday' })] });
-    await invoke('savePolicy', { policy: { ...form(), freezeWindows: store.get('policy:v1').freezeWindows, maxUnfinishedIssues: '0' } });
+    const [w] = windowsOf(await add());
+    await invoke('savePolicy', { policy: form({ maxUnfinishedIssues: '0' }) });
     const out = await getPolicyRules();
     assert.equal(out.version, 2);
     assert.equal(out.engine, 'deterministic');
-    assert.deepEqual(out.policy.freezeWindows, [{ id: 'holiday', name: 'Holiday freeze', from: '2026-12-20T00:00:00.000Z', to: '2027-01-02T00:00:00.000Z' }]);
+    assert.deepEqual(out.policy.freezeWindows, [{ id: w.id, name: 'Holiday freeze', from: '2026-12-20T00:00:00.000Z', to: '2027-01-02T00:00:00.000Z' }]);
     assert.equal(out.policy.maxUnfinishedIssues, 0);
     assert.deepEqual(out.invalidStoredKeys, []);
     assert.deepEqual(out.blockingStoredKeys, []);

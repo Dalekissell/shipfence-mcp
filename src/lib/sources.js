@@ -137,6 +137,7 @@ export async function fetchRunbooks(requester, scope) {
 /**
  * Release tag and service for an issue: first fix version; first `service:<name>` label,
  * else the first component. Missing values stay null. Throws if the issue cannot be read.
+ * Only the first fix version is used.
  */
 export async function issueContext(requester, issueKey) {
   const res = await requester.requestJira(route`/rest/api/3/issue/${issueKey}?fields=labels,components,fixVersions`, {
@@ -146,9 +147,12 @@ export async function issueContext(requester, issueKey) {
   // and service would silently change what is checked.
   const f = (await readJson(res, 'Jira issue read')).fields || {};
   const label = (f.labels || []).find((l) => /^service:/i.test(l));
+  const version = f.fixVersions?.[0];
   return {
     serviceName: label ? label.slice('service:'.length) : f.components?.[0]?.name || null,
-    releaseTag: f.fixVersions?.[0]?.name || null,
+    // A fix version whose name is missing is still a fix version: '' and not null, so the
+    // release scope rule cannot take it for "no release".
+    releaseTag: version ? (typeof version.name === 'string' ? version.name : '') : null,
   };
 }
 
