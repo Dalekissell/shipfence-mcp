@@ -50,6 +50,15 @@ describe('redactForCaller', () => {
     assert.ok(!JSON.stringify(r.evidenceLinks).includes('Payments rollback runbook'));
   });
 
+  test('issueTextRedacted is true only when an issue summary was withheld; a page title alone does not set it', () => {
+    assert.equal(redactForCaller(gate(), { visibleIds: new Set() }).issueTextRedacted, true);
+    assert.equal(redactForCaller(gate(), { visibleIds: new Set(['SHIP-7', 'OPS-9']) }).issueTextRedacted, true);
+    const all = redactForCaller(gate(), { visibleIds: new Set(['SHIP-7', 'SEC-3', 'OPS-9']) });
+    assert.equal(all.issueTextRedacted, false);
+    assert.equal(all.evidenceRedacted, true); // the runbook title is still withheld
+    assert.equal(redactForCaller(gate({ issues: [], incidents: [], docs: [] }), { visibleIds: new Set() }).issueTextRedacted, false);
+  });
+
   test('evidenceRedacted is false when there was nothing to hide', () => {
     const r = redactForCaller(gate({ issues: [], incidents: [], docs: [] }), { visibleIds: new Set() });
     assert.equal(r.evidenceRedacted, false);

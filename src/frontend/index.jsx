@@ -1,201 +1,97 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import ForgeReconciler, {
-  Box,
-  DynamicTable,
-  Inline,
-  Label,
-  Link,
-  LoadingButton,
-  Lozenge,
-  SectionMessage,
-  Spinner,
-  Stack,
-  Text,
-  TextArea,
-  Textfield,
-} from '@forge/react';
-import { invoke } from '@forge/bridge';
-
-const BANNER = {
-  BLOCK: { appearance: 'error', title: 'BLOCKED' },
-  WARN: { appearance: 'warning', title: 'WARN' },
-  PASS: { appearance: 'success', title: 'CLEAR TO SHIP' },
-};
-const LOZENGE = { BLOCK: 'removed', WARN: 'moved', PASS: 'success' };
-const RULE_NAMES = {
-  NO_OPEN_BLOCKERS: 'No open blockers',
-  NO_ACTIVE_INCIDENTS: 'No active incidents',
-  RUNBOOK_FRESHNESS: 'Rollback runbook fresh',
-  CHANGE_FREEZE: 'No change freeze',
-  RELEASE_SCOPE_COMPLETE: 'Release scope complete',
-  OVERRIDE_CHECK: 'Override check',
-};
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import ForgeReconciler, { Stack } from '@forge/react';
+import { invoke, showFlag } from '@forge/bridge';
+import { GateDetail } from './gate-detail.jsx';
+import { utcLabel } from '../policy/panel.js';
 
 // The bridge rejects on network or platform errors; the panel shows those as a failed run.
 async function call(name, payload) {
   try {
     return await invoke(name, payload);
   } catch {
-    return { ok: false, error: 'ShipFence could not reach the app. Try again.' };
+    return { ok: false, code: 'ERROR', error: 'ShipFence could not reach the app. Try again.' };
   }
 }
 
-function Banner({ gate }) {
-  const b = BANNER[gate.verdict];
-  const failing = gate.failedRules.length;
-  const title = gate.override ? 'CLEAR TO SHIP (OVERRIDDEN)' : b.title;
-  return (
-    <SectionMessage appearance={b.appearance} title={title}>
-      <Text>
-        Score {gate.score}/100 · {failing} failing rule{failing === 1 ? '' : 's'} · {gate.warnings.length} warning
-        {gate.warnings.length === 1 ? '' : 's'}
-      </Text>
-      {gate.override && (
-        <Text>
-          Override by {gate.override.approver} until {gate.override.expiresAt}. Raw verdict: {gate.rawVerdict}.
-        </Text>
-      )}
-    </SectionMessage>
-  );
-}
-
-function EvidenceTable({ gate }) {
-  const linksByRule = {};
-  for (const r of gate.rules) linksByRule[r.rule] = r.evidence || [];
-  const rows = gate.rules.map((r) => ({
-    key: r.rule,
-    cells: [
-      { key: 'rule', content: <Text>{RULE_NAMES[r.rule] || r.rule}</Text> },
-      { key: 'status', content: <Lozenge appearance={LOZENGE[r.status]}>{r.status}</Lozenge> },
-      {
-        key: 'detail',
-        content: (
-          <Stack space="space.050">
-            <Text>{r.message}</Text>
-            {linksByRule[r.rule].slice(0, 5).map((e) =>
-              e.url ? (
-                <Link key={e.url} href={e.url} openNewTab>
-                  {e.label}
-                </Link>
-              ) : (
-                <Text key={e.label}>{e.label}</Text>
-              ),
-            )}
-          </Stack>
-        ),
-      },
-    ],
-  }));
-  return (
-    <DynamicTable
-      caption="Policy rules"
-      head={{
-        cells: [
-          { key: 'rule', content: 'Rule' },
-          { key: 'status', content: 'Status' },
-          { key: 'detail', content: 'Evidence' },
-        ],
-      }}
-      rows={rows}
-    />
-  );
-}
-
-function OverrideForm({ onDone }) {
-  const [approver, setApprover] = useState('');
-  const [reason, setReason] = useState('');
-  const [hours, setHours] = useState('4');
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState(null);
-
-  const submit = async () => {
-    setSaving(true);
-    setError(null);
-    const res = await call('override', { approver, reason, expiresHours: Number(hours) });
-    setSaving(false);
-    if (res.ok) onDone();
-    else setError(res.error);
-  };
-
-  return (
-    <Box padding="space.100" backgroundColor="color.background.neutral">
-      <Stack space="space.100">
-        <Text weight="bold">Log audited override</Text>
-        <Text>Covers only the failures shown above. Any new failure blocks the gate again.</Text>
-        {error && (
-          <SectionMessage appearance="error">
-            <Text>{error}</Text>
-          </SectionMessage>
-        )}
-        <Inline space="space.100" shouldWrap>
-          <Stack>
-            <Label labelFor="sf-approver">Approver</Label>
-            <Textfield id="sf-approver" value={approver} onChange={(e) => setApprover(e.target.value)} />
-          </Stack>
-          <Stack>
-            <Label labelFor="sf-hours">Expires in hours</Label>
-            <Textfield id="sf-hours" type="number" value={hours} onChange={(e) => setHours(e.target.value)} />
-          </Stack>
-        </Inline>
-        <Label labelFor="sf-reason">Reason (10 or more characters)</Label>
-        <TextArea id="sf-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
-        <Inline>
-          <LoadingButton appearance="warning" onClick={submit} isLoading={saving}>
-            Record override
-          </LoadingButton>
-        </Inline>
-      </Stack>
-    </Box>
-  );
-}
-
-// What was checked, so nobody has to guess which release or service the verdict is about.
-function ScopeLine({ scope }) {
-  if (!scope) return null;
-  const parts = [scope.issueKey || scope.projectKey];
-  parts.push(scope.releaseTag ? `release ${scope.releaseTag}` : 'all open issues in the project');
-  parts.push(scope.serviceName ? `service ${scope.serviceName}` : 'any service');
-  return <Text size="small">Checked: {parts.join(' · ')}</Text>;
+// A flag is a courtesy. If the host cannot show one, the slab changing colour says the same.
+function flagOverrideRecorded(expiresAt) {
+  try {
+    showFlag({
+      id: `sf-override-${expiresAt}`,
+      title: 'Override recorded',
+      description: `Ends ${utcLabel(expiresAt)}. The audit comment is on the issue.`,
+      type: 'success',
+      isAutoDismiss: true,
+    });
+  } catch {
+    // Nothing to do: the override is recorded either way.
+  }
 }
 
 function App() {
   const [gate, setGate] = useState(null);
-  const [error, setError] = useState(null);
+  const [failure, setFailure] = useState(null);
   const [running, setRunning] = useState(false);
+  const [history, setHistory] = useState({ status: 'loading', data: null });
+
+  // Replies can come back out of order. Each read is numbered, and a reply that is not from
+  // the newest read of its kind is dropped, so an older answer never replaces a newer one.
+  const latestRun = useRef(0);
+  const latestHistory = useRef(0);
+
+  // History is read after the run, so the state that run recorded is in it. A history
+  // failure is shown in the History tab and never changes what the slab says.
+  const loadHistory = useCallback(async () => {
+    latestHistory.current += 1;
+    const mine = latestHistory.current;
+    const res = await call('history');
+    if (mine !== latestHistory.current) return;
+    if (res.ok) setHistory({ status: 'ready', data: res.data });
+    else setHistory({ status: res.code === 'FORBIDDEN' ? 'forbidden' : 'error', data: null });
+  }, []);
 
   const run = useCallback(async () => {
+    latestRun.current += 1;
+    const mine = latestRun.current;
     setRunning(true);
-    setError(null);
     const res = await call('evaluate');
+    if (mine !== latestRun.current) return;
     setRunning(false);
-    if (res.ok) setGate(res.data);
-    else setError(res.error);
-  }, []);
+    if (res.ok) {
+      setFailure(null);
+      setGate(res.data);
+      loadHistory();
+    } else {
+      // No answer is not a pass: the last verdict is not left on screen as if it were current.
+      setGate(null);
+      setFailure({ error: res.error, code: res.code });
+    }
+  }, [loadHistory]);
 
   useEffect(() => {
     run();
   }, [run]);
 
-  if (!gate && !error) return <Spinner label="Evaluating release gate" />;
+  const recordOverride = async (form) => {
+    const res = await call('override', form);
+    if (res.ok) {
+      flagOverrideRecorded(res.data.expiresAt);
+      run();
+    }
+    return res;
+  };
 
   return (
     <Stack space="space.150">
-      {error && (
-        <SectionMessage appearance="error" title="BLOCKED: gate could not run">
-          <Text>{error}</Text>
-        </SectionMessage>
-      )}
-      {gate && <Banner gate={gate} />}
-      {gate && <ScopeLine scope={gate.scope} />}
-      {gate && <EvidenceTable gate={gate} />}
-      <Inline space="space.100" alignBlock="center">
-        <LoadingButton appearance="primary" onClick={run} isLoading={running}>
-          Re-run gate
-        </LoadingButton>
-        {gate && <Text size="small">Evaluated {gate.evaluatedAt} · deterministic policy, no AI in the verdict</Text>}
-      </Inline>
-      {/* The engine decides whether an override can be recorded; the panel only reads it. */}
-      {gate && gate.canOverride === true && <OverrideForm onDone={run} />}
+      <GateDetail
+        gate={gate}
+        error={failure ? failure.error : null}
+        errorCode={failure ? failure.code : null}
+        running={running}
+        history={history}
+        onRun={run}
+        onRecordOverride={recordOverride}
+      />
     </Stack>
   );
 }

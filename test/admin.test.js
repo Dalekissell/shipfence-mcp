@@ -344,6 +344,32 @@ describe('admin resolver', () => {
     assert.match(calls[0], /mypermissions\?permissions=ADMINISTER/);
   });
 
+  test('the policy fingerprint is the one a verdict carries, and it follows a save', async () => {
+    const { policyHash } = await import('../src/policy/receipt.js');
+    const before = (await invoke('getPolicy')).data;
+    assert.match(before.policyHash, /^[0-9a-f]{64}$/);
+    assert.equal(before.policyHash, policyHash(DEFAULTS));
+    const saved = await invoke('savePolicy', { policy: form({ maxStaleDocDays: '60' }) });
+    assert.equal(saved.data.policyHash, policyHash({ maxStaleDocDays: 60 }));
+    assert.notEqual(saved.data.policyHash, before.policyHash);
+    // Saving the same values again changes nothing: the fingerprint is of the values, not of the save.
+    assert.equal((await invoke('savePolicy', { policy: form({ maxStaleDocDays: '60' }) })).data.policyHash, saved.data.policyHash);
+    isAdmin = false;
+    assert.equal('data' in (await invoke('getPolicy')), false);
+  });
+
+  test('with an invalid or unreadable stored value the fingerprint is still given: the policy in effect, next to what blocks', async () => {
+    const { policyHash } = await import('../src/policy/receipt.js');
+    for (const record of [{ freezeWindows: 'none', maxStaleDocDays: 14 }, 'garbage']) {
+      store.clear();
+      store.set('policy:v1', record);
+      const { data } = await invoke('getPolicy');
+      assert.ok(data.blocking.includes('freezeWindows'));
+      assert.equal(data.policyHash, policyHash(data.policy));
+      assert.deepEqual(data.policy.freezeWindows, []);
+    }
+  });
+
   test('a non-admin can neither read nor change the policy', async () => {
     isAdmin = false;
     for (const [fn, payload] of [['getPolicy'], ['savePolicy', { policy: form({ failClosed: false }) }], ['resetPolicy']]) {
@@ -423,15 +449,17 @@ describe('admin resolver', () => {
   });
 
   test('older changes are never pushed out of storage by newer ones', async () => {
-    for (let i = 1; i <= 25; i += 1) await invoke('savePolicy', { policy: form({ maxStaleDocDays: String(i) }) });
+    // Entries are ordered by their millisecond, so each save gets its own: two saves in one
+    // millisecond would tie and make the newest twenty depend on chance.
+    for (let i = 1; i <= 25; i += 1) {
+      await invoke('savePolicy', { policy: form({ maxStaleDocDays: String(i) }) });
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
     assert.equal([...store.keys()].filter((k) => k.startsWith('policy-history:v1:')).length, 25);
     const shown = (await invoke('getPolicy')).data.history;
     assert.equal(shown.length, 20);
-    // Saves in the same millisecond tie on time, so only the clear cases are asserted.
-    const values = shown.map((h) => h.changes[0].to);
-    assert.ok(values.includes(25));
-    assert.ok(!values.includes(1));
-    assert.ok(shown.every((h, i) => i === 0 || shown[i - 1].at >= h.at));
+    assert.deepEqual(shown.map((h) => h.changes[0].to), Array.from({ length: 20 }, (_, i) => 25 - i));
+    assert.ok(shown.every((h, i) => i === 0 || shown[i - 1].at > h.at));
   });
 
   test('the latest change is shown whatever order storage returns, even past one page of results', async () => {

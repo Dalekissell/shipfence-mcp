@@ -80,6 +80,10 @@ function failedSourceResult(rule, name, sources, policy) {
     code: CODE.SOURCE_UNAVAILABLE,
     message: `Could not verify: ${name} lookup failed (${error}).`,
     evidence: [],
+    // Which read failed and why, as separate fields, so a screen does not have to take the
+    // message apart. The message itself is unchanged.
+    source: name,
+    error,
   };
 }
 
@@ -571,6 +575,7 @@ export function evaluateGate(input) {
           approver: active.approver,
           recordedBy: active.recordedBy ?? null,
           reason: active.reason,
+          createdAt: new Date(toTime(active.createdAt)).toISOString(),
           expiresAt: new Date(toTime(active.expiresAt)).toISOString(),
         }
       : null,

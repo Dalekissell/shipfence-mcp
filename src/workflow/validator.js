@@ -30,7 +30,9 @@ function withBudget(promise, ms) {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
-const defaultRun = (issueKey) => runGate({ issueKey }, { reader: api.asApp(), excludeIssueKey: issueKey });
+// A validator run leaves the moved issue out, so it is not written to the gate history
+// (see runGate). `via` is passed all the same, so the caller is always named.
+const defaultRun = (issueKey) => runGate({ issueKey }, { reader: api.asApp(), excludeIssueKey: issueKey, via: 'validator' });
 
 export function makeValidator({ run = defaultRun, budgetMs = GATE_BUDGET_MS } = {}) {
   return async function validate(args) {

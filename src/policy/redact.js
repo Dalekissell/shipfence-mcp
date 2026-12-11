@@ -27,10 +27,12 @@ export function evidenceIssueKeys(result) {
 export function redactForCaller(result, { visibleIds, targetVisible = false }) {
   const visible = visibleIds instanceof Set ? visibleIds : new Set(visibleIds || []);
   let hidden = false;
+  let hiddenIssue = false;
   const labelFor = (e) => {
     if (e.kind === 'window') return e.label;
     if (e.kind === 'issue' && visible.has(String(e.id))) return e.label;
     hidden = true;
+    if (e.kind === 'issue') hiddenIssue = true;
     return e.safeLabel ?? String(e.id);
   };
 
@@ -48,5 +50,8 @@ export function redactForCaller(result, { visibleIds, targetVisible = false }) {
     evidenceLinks: result.evidenceLinks.map((l) => ({ ...l, label: byUrl.get(l.url) ?? l.label })),
     override: result.override && !targetVisible ? { ...result.override, reason: null, recordedBy: null } : result.override,
     evidenceRedacted: hidden,
+    // True only when an issue's text was withheld. Page titles are withheld from everyone,
+    // so `evidenceRedacted` alone cannot tell a screen whether to say "you cannot open these".
+    issueTextRedacted: hiddenIssue,
   };
 }

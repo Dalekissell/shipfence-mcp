@@ -8,6 +8,7 @@ import api from '@forge/api';
 import { DEFAULT_POLICY, normalizePolicy } from '../policy/defaults.js';
 import { parsePolicyForm } from '../policy/admin.js';
 import { loadStoredPolicy, loadPolicyHistory, savePolicy, saveFreezeWindows, resetPolicy } from '../lib/store.js';
+import { safePolicyHash } from '../lib/history.js';
 import { viewerIsJiraAdmin } from '../lib/sources.js';
 
 const resolver = new Resolver();
@@ -37,7 +38,8 @@ const state = async () => {
   // `blocking` is the part of `invalid` with no safe default: those rules block every gate
   // until an admin saves a valid value.
   const { policy, invalid, blocking } = normalizePolicy(await loadStoredPolicy());
-  return { policy, invalid, blocking, defaults: DEFAULT_POLICY, history: await loadPolicyHistory() };
+  // `policyHash` is the fingerprint every verdict made with this policy carries.
+  return { policy, invalid, blocking, defaults: DEFAULT_POLICY, policyHash: safePolicyHash(policy), history: await loadPolicyHistory() };
 };
 
 resolver.define('getPolicy', adminOnly(state));

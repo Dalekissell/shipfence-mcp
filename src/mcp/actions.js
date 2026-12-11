@@ -23,6 +23,9 @@ import { accountHasPermission } from '../lib/sources.js';
 
 const KNOWN_CODES = new Set(['INVALID_INPUT', 'INVALID_OVERRIDE', 'FORBIDDEN']);
 const MAX_VISIBILITY_CHECKS = 10;
+// The Rovo agent and external MCP clients call the same action handlers, and the invocation
+// carries nothing that reliably tells them apart, so both are recorded as `mcp`.
+const VIA = 'mcp';
 
 // Forge passes the invoking principal in the second argument. Payload fields are caller
 // input and are never trusted for identity.
@@ -60,7 +63,7 @@ export async function evaluateReleaseGate(payload = {}, context) {
       return forbidden(`Your access to ${issueKey || projectKey} could not be confirmed.`);
     }
 
-    const result = await runGate(payload, { reader });
+    const result = await runGate(payload, { reader, via: VIA });
     const keys = evidenceIssueKeys(result).slice(0, MAX_VISIBILITY_CHECKS);
     const seen = await Promise.all(keys.map((k) => can(reader, accountId, 'BROWSE_PROJECTS', { issueKey: k })));
     const r = redactForCaller(result, {
@@ -82,6 +85,12 @@ export async function evaluateReleaseGate(payload = {}, context) {
       scope: r.scope,
       evaluatedAt: r.evaluatedAt,
       evidenceRedacted: r.evidenceRedacted,
+      // The receipt is the fingerprint of the stored run with this state, or null when the
+      // run could not be recorded (a HISTORY warning says so). `stateSince` is when that
+      // state was first recorded. `policyHash` identifies the policy the verdict used.
+      receipt: r.receipt,
+      stateSince: r.stateSince,
+      policyHash: r.policyHash,
     };
   } catch (e) {
     if (!KNOWN_CODES.has(e.code)) console.error('evaluate-release-gate failed', e.name);
@@ -125,6 +134,7 @@ export async function recordGateOverride(payload = {}, context) {
       reader,
       writer: reader,
       recordedBy: accountId,
+      via: VIA,
       canEdit: (issueKey) => accountHasPermission(reader, accountId, 'ADMINISTER_PROJECTS', { issueKey }),
     });
     return {

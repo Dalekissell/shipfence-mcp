@@ -135,6 +135,22 @@ export async function fetchRunbooks(requester, scope) {
 }
 
 /**
+ * The names of the project's fix versions, as Jira lists them. `{ ok, names }` and never
+ * throws: when Jira cannot answer, `ok` is false and the caller must not treat that as
+ * "the version exists".
+ */
+export async function fetchVersionNames(requester, projectKey) {
+  try {
+    const res = await requester.requestJira(route`/rest/api/3/project/${projectKey}/versions`, { headers: { Accept: 'application/json' } });
+    const data = await readJson(res, 'Jira project versions');
+    if (!Array.isArray(data)) throw new SourceError('Jira project versions returned an unexpected reply');
+    return { ok: true, names: data.map((v) => v?.name).filter((n) => typeof n === 'string') };
+  } catch (e) {
+    return { ok: false, names: [], error: safeMessage(e) };
+  }
+}
+
+/**
  * Release tag and service for an issue: first fix version; first `service:<name>` label,
  * else the first component. Missing values stay null. Throws if the issue cannot be read.
  * Only the first fix version is used.
@@ -202,6 +218,21 @@ export async function viewerVisibleKeys(requester, keys) {
   } catch {
     return new Set();
   }
+}
+
+/**
+ * Can the current user see this one issue? Asked as the user. Unlike viewerVisibleKeys this
+ * throws when Jira cannot answer, so a caller can tell "not visible" from "could not ask".
+ */
+export async function viewerSeesIssue(requester, issueKey) {
+  const res = await requester.requestJira(route`/rest/api/3/issue/bulkfetch`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ issueIdsOrKeys: [issueKey], fields: ['summary'] }),
+  });
+  const data = await readJson(res, 'Jira bulk fetch');
+  if (!Array.isArray(data.issues)) throw new SourceError('Jira bulk fetch returned an unexpected reply');
+  return data.issues.some((i) => String(i.key) === issueKey);
 }
 
 /** Does the current user hold a permission on the issue? Asked as the user (panel path). */
