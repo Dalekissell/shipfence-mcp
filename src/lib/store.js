@@ -15,7 +15,7 @@ const MAX_PAGES = 10;
 
 // KVS keys allow [a-zA-Z0-9:._-#] and spaces; map anything else to '-'. The engine still
 // compares override.target exactly, so a key collision can never apply the wrong override.
-const keyPart = (s) => String(s).toUpperCase().replace(/[^A-Z0-9:._-]/g, '-');
+export const keyPart = (s) => String(s).toUpperCase().replace(/[^A-Z0-9:._-]/g, '-');
 
 // Policy layers, lowest to highest: built-in defaults, the SHIPFENCE_POLICY Forge
 // variable (JSON, set with `forge variables set`), then the policy saved in app storage.
@@ -75,18 +75,27 @@ export async function loadStoredPolicy() {
   return (await loadPolicyLayers()).raw;
 }
 
-async function queryAll(prefix, maxPages = MAX_PAGES) {
-  const all = [];
+/**
+ * Every `{ key, value }` under a key prefix, up to `maxPages` pages. `complete` is false
+ * when there was more to read than the cap allows, so a caller that must not act on a
+ * partial list can tell.
+ */
+export async function queryEntries(prefix, maxPages = MAX_PAGES) {
+  const entries = [];
   let cursor;
   for (let page = 0; page < maxPages; page += 1) {
     let q = kvs.query().where('key', WhereConditions.beginsWith(prefix)).limit(PAGE_SIZE);
     if (cursor) q = q.cursor(cursor);
     const { results, nextCursor } = await q.getMany();
-    all.push(...results.map((r) => r.value));
-    if (!nextCursor) break;
+    entries.push(...results.map((r) => ({ key: r.key, value: r.value })));
+    if (!nextCursor) return { entries, complete: true };
     cursor = nextCursor;
   }
-  return all;
+  return { entries, complete: false };
+}
+
+async function queryAll(prefix, maxPages = MAX_PAGES) {
+  return (await queryEntries(prefix, maxPages)).entries.map((e) => e.value);
 }
 
 /** Recent policy changes, newest first: [{ at, by, action, changes }]. Entries are never deleted. */

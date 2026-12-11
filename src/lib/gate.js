@@ -10,6 +10,7 @@ import { normalizePolicy } from '../policy/defaults.js';
 import { parseGateInput, gateTarget } from '../policy/inputs.js';
 import { overrideAuditAdf } from '../policy/audit.js';
 import { loadPolicyLayers, loadOverrides, saveOverride } from './store.js';
+import { recordRun, pinRun, safePolicyHash } from './history.js';
 import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks, postIssueComment } from './sources.js';
 
 export class ForbiddenError extends Error {
@@ -76,12 +77,38 @@ async function resolveScope(rawInput, reader) {
 }
 
 /**
+ * Evaluate, then record the run if its state is new (lib/history.js).
+ *
+ * The engine result is complete before history is touched, and history only adds to it:
+ * `receipt`, `stateSince`, `policyHash`, and a HISTORY warning when the run could not be
+ * recorded. The verdict, score and rules are the same with history on, off or failing.
+ *
+ * `record: false` skips history: no read, no write, no receipt and no warning.
+ */
+export async function evaluateAndRecord(engineInput, { scope, via, record = true, notes = [] }) {
+  const result = evaluateGate(engineInput);
+  result.warnings.push(...notes);
+  if (!record) return { ...result, scope, receipt: null, stateSince: null, policyHash: safePolicyHash(result.policy) };
+
+  const history = await recordRun({ result, scope, input: engineInput, via });
+  if (history.warning) result.warnings.push({ rule: 'HISTORY', message: history.warning });
+  return { ...result, scope, receipt: history.receipt, stateSince: history.stateSince, policyHash: history.policyHash };
+}
+
+/**
+ * `via` says which surface asked (`panel`, `mcp`, `rovo`, `validator`, `board`) and is kept
+ * on the run record. Every caller passes it.
+ *
  * `excludeIssueKey` leaves one issue out of the blocker and incident lists. Only the workflow
  * validator sets it, to ask "may this issue move?": an issue must not block its own
  * transition, or an open blocker could never be closed. The panel and the MCP tools never
  * set it, so every surface that reports on a release counts every open item.
+ *
+ * A run with `excludeIssueKey` is never recorded. It answers a different question about the
+ * same target, so writing it to that target's history would show the panel an answer to a
+ * question the panel did not ask, and the two would overwrite each other's "current state".
  */
-export async function runGate(rawInput, { reader, now = new Date(), excludeIssueKey = null }) {
+export async function runGate(rawInput, { reader, now = new Date(), excludeIssueKey = null, via = null }) {
   const { scope, notes, release } = await resolveScope(rawInput, reader);
   const target = gateTarget(scope);
   const { raw: storedPolicy, variableUnreadable, storageUnreadable } = await loadPolicyLayers();
@@ -109,7 +136,7 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
   ]);
 
   const notSelf = (items) => (excludeIssueKey ? items.filter((i) => i.key !== excludeIssueKey) : items);
-  const result = evaluateGate({
+  const engineInput = {
     target,
     serviceName: scope.serviceName,
     releaseTag: release.name,
@@ -126,10 +153,8 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
       confluence: { ok: runbooks.ok, error: runbooks.error },
       release: release.unreadable ? { ok: false, error: 'the fix version name has no usable characters' } : { ok: true },
     },
-  });
-
-  result.warnings.push(...notes);
-  return { ...result, scope };
+  };
+  return evaluateAndRecord(engineInput, { scope, via, record: !excludeIssueKey, notes });
 }
 
 /**
@@ -143,13 +168,16 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
  *
  * The Jira comment is posted before the record is stored. If storing fails, the gate stays
  * closed (fail safe) rather than an override existing with no audit trail.
+ *
+ * The comment carries the receipt of the blocked run. A history failure does not stop an
+ * override: the comment then says no receipt was kept.
  */
-export async function recordOverride(rawInput, { reader, writer, canEdit, now = new Date(), recordedBy = null }) {
+export async function recordOverride(rawInput, { reader, writer, canEdit, now = new Date(), recordedBy = null, via = null }) {
   const { issueKey } = parseGateInput({ issueKey: rawInput.issueKey });
   if (typeof canEdit !== 'function' || (await canEdit(issueKey)) !== true) {
     throw new ForbiddenError(`You do not have permission to record an override on ${issueKey}.`);
   }
-  const gate = await runGate({ issueKey }, { reader, now });
+  const gate = await runGate({ issueKey }, { reader, now, via });
   // The engine's `canOverride` is the one decision. Without this check, an override recorded
   // while a policy value is invalid or a source is unreadable would be stored, blocked for
   // now, and would start excusing the other failures once that was repaired.
@@ -172,7 +200,10 @@ export async function recordOverride(rawInput, { reader, writer, canEdit, now = 
     },
     gate.policy,
   );
-  await postIssueComment(writer, issueKey, overrideAuditAdf(override, { recordedBy, gate }));
+  // The comment cites the receipt of the blocked run it excuses, and only once that record
+  // is pinned, so the cited record is never pruned. No stored record, no receipt in the comment.
+  const receipt = gate.receipt && (await pinRun(gate.target, gate.receipt)) ? gate.receipt : null;
+  await postIssueComment(writer, issueKey, overrideAuditAdf(override, { recordedBy, gate, receipt }));
   await saveOverride({ ...override, recordedBy });
   return override;
 }

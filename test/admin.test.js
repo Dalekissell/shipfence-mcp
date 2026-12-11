@@ -344,6 +344,32 @@ describe('admin resolver', () => {
     assert.match(calls[0], /mypermissions\?permissions=ADMINISTER/);
   });
 
+  test('the policy fingerprint is the one a verdict carries, and it follows a save', async () => {
+    const { policyHash } = await import('../src/policy/receipt.js');
+    const before = (await invoke('getPolicy')).data;
+    assert.match(before.policyHash, /^[0-9a-f]{64}$/);
+    assert.equal(before.policyHash, policyHash(DEFAULTS));
+    const saved = await invoke('savePolicy', { policy: form({ maxStaleDocDays: '60' }) });
+    assert.equal(saved.data.policyHash, policyHash({ maxStaleDocDays: 60 }));
+    assert.notEqual(saved.data.policyHash, before.policyHash);
+    // Saving the same values again changes nothing: the fingerprint is of the values, not of the save.
+    assert.equal((await invoke('savePolicy', { policy: form({ maxStaleDocDays: '60' }) })).data.policyHash, saved.data.policyHash);
+    isAdmin = false;
+    assert.equal('data' in (await invoke('getPolicy')), false);
+  });
+
+  test('with an invalid or unreadable stored value the fingerprint is still given: the policy in effect, next to what blocks', async () => {
+    const { policyHash } = await import('../src/policy/receipt.js');
+    for (const record of [{ freezeWindows: 'none', maxStaleDocDays: 14 }, 'garbage']) {
+      store.clear();
+      store.set('policy:v1', record);
+      const { data } = await invoke('getPolicy');
+      assert.ok(data.blocking.includes('freezeWindows'));
+      assert.equal(data.policyHash, policyHash(data.policy));
+      assert.deepEqual(data.policy.freezeWindows, []);
+    }
+  });
+
   test('a non-admin can neither read nor change the policy', async () => {
     isAdmin = false;
     for (const [fn, payload] of [['getPolicy'], ['savePolicy', { policy: form({ failClosed: false }) }], ['resetPolicy']]) {

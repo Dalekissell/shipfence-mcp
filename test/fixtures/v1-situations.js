@@ -51,18 +51,21 @@ export const V1_SITUATIONS = [
 ].map(([name, input]) => ({ name, input }));
 
 /**
- * A result with everything version 2 added taken out: the two new rules, the `kind` on
- * evidence items, `canOverride`, and the two new policy keys. What is left must equal the
- * version 1 result exactly.
+ * A result with everything added since version 1 taken out: the two new rules, the `kind` on
+ * evidence items, `canOverride`, the two new policy keys, `source` and `error` on a rule
+ * whose source could not be read, and `createdAt` on the override. What is left must equal
+ * the version 1 result exactly.
  */
 export function asVersion1(result) {
   const { canOverride, ...rest } = result;
   const { freezeWindows, maxUnfinishedIssues, ...policy } = rest.policy;
+  const withoutCreatedAt = ({ createdAt, ...override }) => override;
   return {
     ...rest,
     policy,
+    override: rest.override ? withoutCreatedAt(rest.override) : rest.override,
     rules: rest.rules
       .filter((r) => r.rule !== 'CHANGE_FREEZE' && r.rule !== 'RELEASE_SCOPE_COMPLETE')
-      .map((r) => ({ ...r, evidence: r.evidence.map(({ kind, ...e }) => e) })),
+      .map(({ source, error, ...r }) => ({ ...r, evidence: r.evidence.map(({ kind, ...e }) => e) })),
   };
 }

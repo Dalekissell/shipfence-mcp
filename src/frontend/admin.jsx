@@ -30,6 +30,7 @@ import ForgeReconciler, {
   Textfield,
   TimePicker,
   Toggle,
+  Tooltip,
   User,
   xcss,
 } from '@forge/react';
@@ -37,6 +38,7 @@ import { invoke } from '@forge/bridge';
 import { LIMITS } from '../policy/defaults.js';
 import { parsePolicyForm } from '../policy/admin.js';
 import { applyPreset, detectPreset } from '../policy/presets.js';
+import { shortHash } from '../policy/panel.js';
 
 const wholeNumber = (min, max) => `Enter a whole number from ${min} to ${max}.`;
 const NAME_LIST = 'Enter one or more names, separated by commas.';
@@ -630,10 +632,20 @@ function App() {
 
   return (
     <Stack space="space.300">
-      <Text>
-        These thresholds decide every ShipFence verdict on this site. The gate is deterministic: the same Jira and Confluence
-        data with the same policy always gives the same verdict. Every change is recorded in the change history.
-      </Text>
+      <Stack space="space.050">
+        <Text>
+          These thresholds decide every ShipFence verdict on this site. The gate is deterministic: the same Jira and Confluence
+          data with the same policy always gives the same verdict. Every change is recorded in the change history.
+        </Text>
+        {state.policyHash && (
+          <Tooltip content={`Full policy fingerprint: ${state.policyHash}`}>
+            <Text size="small" color="color.text.subtle">
+              Fingerprint of the policy in effect: {shortHash(state.policyHash)}. A verdict made with this policy shows the same
+              value next to its receipt.{blocking.length > 0 ? ' A stored value is not valid. The fingerprint is of the policy with the default in its place.' : ''}
+            </Text>
+          </Tooltip>
+        )}
+      </Stack>
       {blocking.length > 0 && (
         <SectionMessage appearance="error" title="A stored value is not valid, so gates are blocked">
           <Stack space="space.100">

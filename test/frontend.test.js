@@ -1,6 +1,7 @@
-// The UI cannot be rendered offline (UI Kit needs the Forge bridge), so these tests pin what
-// can be checked from the source: every component a screen imports is one this version of
+// UI Kit cannot be rendered offline (it needs the Forge bridge), so these tests pin what can
+// be checked from the source: every component a screen imports is one this version of
 // @forge/react really exports, and the screens keep the properties the rules depend on.
+// render.test.js runs the panel's own code with stand-ins for those components.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -8,7 +9,9 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
-const SCREENS = ['src/frontend/index.jsx', 'src/frontend/admin.jsx'];
+// Every file that renders UI Kit components. gate-detail.jsx is the body the panel renders.
+const SCREENS = ['src/frontend/index.jsx', 'src/frontend/gate-detail.jsx', 'src/frontend/admin.jsx'];
+const typesDir = (pkg, ...rest) => join(dirname(createRequire(import.meta.url).resolve(`${pkg}/package.json`)), ...rest);
 
 // The package's main file is out/index.js. It is located, not loaded: loading needs the bridge.
 const forgeReactOut = dirname(createRequire(import.meta.url).resolve('@forge/react'));
@@ -18,7 +21,7 @@ const exported = new Set(
     .map((m) => m[1]),
 );
 const importedFrom = (source) => {
-  const m = /import ForgeReconciler, \{([^}]+)\} from '@forge\/react';/.exec(source);
+  const m = /import (?:ForgeReconciler, )?\{([^}]+)\} from '@forge\/react';/.exec(source);
   assert.ok(m, 'the screen imports from @forge/react');
   return m[1].split(',').map((s) => s.trim()).filter(Boolean);
 };
@@ -32,7 +35,8 @@ describe('UI Kit components', () => {
     test(`${screen} imports only components that exist, and uses each one`, () => {
       const source = read(screen);
       const names = importedFrom(source);
-      assert.ok(names.length > 5);
+      // The panel's entry file only lays out the body; the other two import many components.
+      assert.ok(names.length > (screen.endsWith('index.jsx') ? 0 : 5));
       for (const name of names) {
         assert.ok(exported.has(name), `${name} is not exported by @forge/react`);
         const uses = source.split(new RegExp(`\\b${name}\\b`)).length - 1;
@@ -43,15 +47,95 @@ describe('UI Kit components', () => {
 });
 
 describe('issue panel', () => {
-  const panel = read('src/frontend/index.jsx');
-  test('whether an override can be recorded is read from the engine result, with no rule codes in the panel', () => {
-    assert.match(panel, /gate\.canOverride === true && <OverrideForm/);
-    for (const code of ['SOURCE_UNAVAILABLE', 'POLICY_INVALID', 'FREEZE_ACTIVE', 'UNFINISHED_WORK']) assert.ok(!panel.includes(code), code);
-    assert.ok(!panel.includes('allowOverrides'));
+  const entry = read('src/frontend/index.jsx');
+  const detail = read('src/frontend/gate-detail.jsx');
+  const display = read('src/policy/panel.js');
+  const code = (source) => source.replace(/\{\/\*[\s\S]*?\*\/\}|\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+
+  test('whether an override can be recorded is read from the engine result, with no rule codes on the screen', () => {
+    assert.match(detail, /canRecord && gate\.canOverride === true && action\.show && \(\s*<Button appearance="warning" onClick=\{onOpenOverride\}>\s*Record override/);
+    assert.equal(detail.split('Record override').length - 1, 2, 'one button to open the form, one to submit it');
+    for (const source of [entry, detail]) {
+      for (const literal of ['SOURCE_UNAVAILABLE', 'POLICY_INVALID', 'FREEZE_ACTIVE', 'UNFINISHED_WORK', 'INCIDENT_CHECK_OFF', 'RELEASE_SCOPE_NOT_CHECKED', 'allowOverrides']) assert.ok(!source.includes(literal), literal);
+    }
   });
-  test('the two new rules have display names', () => {
-    assert.match(panel, /CHANGE_FREEZE: 'No change freeze'/);
-    assert.match(panel, /RELEASE_SCOPE_COMPLETE: 'Release scope complete'/);
+
+  test('labels, ordering and times come from the pure display module, which is tested on its own', () => {
+    assert.match(detail, /from '\.\.\/policy\/panel\.js';/);
+    for (const helper of ['cardRules', 'topReason', 'countsLine', 'countdown', 'ruleName', 'verdictView', 'changeLines', 'overrideAction']) assert.match(detail, new RegExp(`\\b${helper}\\(`), helper);
+    assert.match(display, /CHANGE_FREEZE: 'No change freeze'/);
+    assert.match(display, /RELEASE_SCOPE_COMPLETE: 'Release scope complete'/);
+  });
+
+  test('the body is a reusable component that never talks to the app itself', () => {
+    assert.match(detail, /^export function GateDetail\(\{ gate, error, errorCode, running = false, history, onRun, onRecordOverride \}\)/m);
+    assert.ok(!detail.includes('@forge/bridge'));
+    assert.ok(!/\binvoke\(|\bcall\(/.test(code(detail)));
+    assert.match(entry, /import \{ GateDetail \} from '\.\/gate-detail\.jsx';/);
+    assert.match(entry, /<GateDetail\b/);
+  });
+
+  test('the countdown is display only: the timer re-words the clock and nothing else', () => {
+    const timers = [...code(detail).matchAll(/setInterval\(([^;]+);/g)].map((m) => m[1]);
+    assert.deepEqual(timers, ['() => setNow(Date.now()), TICK_MS)']);
+    assert.match(detail, /const TICK_MS = 60 \* 1000;/);
+    assert.match(detail, /return \(\) => clearInterval\(timer\);/);
+    assert.ok(!/setInterval|setTimeout/.test(code(entry)));
+    // No effect in the body re-runs the gate or records anything: only a person's click does.
+    const effects = [...code(detail).matchAll(/useEffect\(\(\) => \{([\s\S]*?)\n  \}, \[[^\]]*\]\);/g)].map((m) => m[1]);
+    assert.equal(effects.length, 2);
+    for (const body of effects) assert.ok(!/onRun|onRecordOverride|onSubmit/.test(body), body);
+  });
+
+  test('a failed run clears the old verdict instead of leaving it on screen', () => {
+    assert.match(entry, /setGate\(null\);\s*setFailure\(\{ error: res\.error, code: res\.code \}\);/);
+    assert.match(detail, /if \(!gate && !error\) return <LoadingSlab \/>;/);
+  });
+
+  test('every state has its own words: loading, error, no permission, history empty and history failed', () => {
+    for (const text of [
+      'Checking',
+      'Reading Jira issues, incidents and Confluence.',
+      'The gate could not run',
+      'title="You cannot see this gate"',
+      'History could not be loaded. The verdict above is current.',
+      'No recorded states yet.',
+      'This is the first recorded state for this gate.',
+      'No receipt: this run was not recorded. The verdict is not affected.',
+      'Checking again.',
+    ]) assert.ok(detail.includes(text), text);
+  });
+
+  test('existing labels are kept, and the new ones are the designed ones', () => {
+    for (const text of ['Re-run gate', 'Record override', 'Fixed rules, no AI in the verdict.', 'Verdict receipt', '<Tab>Checks</Tab>', '<Tab>History</Tab>', 'Record an audited override', 'Approved by', 'Ends after', 'Override not recorded', 'Without the override:']) {
+      assert.ok(detail.includes(text), text);
+    }
+    assert.match(entry, /title: 'Override recorded'/);
+  });
+
+  test('a receipt is called a fingerprint that is verifiable in ShipFence, never a proof', () => {
+    assert.match(detail, /A fingerprint of this verdict/);
+    assert.match(detail, /verifiable in ShipFence/);
+    for (const path of [...SCREENS, 'src/policy/panel.js', 'src/policy/audit.js', 'README.md']) {
+      assert.ok(!/cryptographic|\bproof\b|\bsigned\b/i.test(read(path)), path);
+    }
+  });
+
+  test('icons, colour and space tokens, and lozenge colours are ones this version has', () => {
+    const iconTypes = readFileSync(typesDir('@atlaskit/forge-react-types', 'dist/types/components/__generated__/IconProps.codegen.d.ts'), 'utf8');
+    const lozengeTypes = readFileSync(typesDir('@atlaskit/forge-react-types', 'dist/types/components/__generated__/LozengeProps.codegen.d.ts'), 'utf8');
+    const tokens = readFileSync(typesDir('@atlaskit/tokens', 'dist/types/artifacts/types.d.ts'), 'utf8');
+    const glyphs = [...detail.matchAll(/glyph(?:: |=)["']([a-z-]+)["']/g)].map((m) => m[1]);
+    assert.ok(glyphs.length >= 12);
+    for (const glyph of glyphs) assert.ok(iconTypes.includes(`'${glyph}'`), `icon ${glyph}`);
+    const used = [...detail.matchAll(/['"]((?:color|space|radius|border\.width)[a-z0-9.]*)['"]/g)].map((m) => m[1]);
+    assert.ok(used.length >= 40);
+    for (const token of new Set(used)) assert.ok(tokens.includes(`'${token}'`), `token ${token}`);
+    const lozenges = [...detail.matchAll(/lozenge: '([a-z]+)'/g), ...detail.matchAll(/(?:blocked|warn|clear|overridden): '([a-z]+)'/g)].map((m) => m[1]);
+    assert.ok(lozenges.length >= 9);
+    for (const appearance of lozenges) assert.ok(lozengeTypes.includes(`'${appearance}'`), `lozenge ${appearance}`);
+    // Deprecated in this version and removed after: the large icon size.
+    assert.ok(!/<Icon[^>]*size="large"/.test(detail));
   });
 });
 
@@ -136,6 +220,15 @@ describe('admin page', () => {
     assert.match(admin, /storedInvalid=\{blocking\.includes\(field\.key\)\}/);
     assert.match(admin, /isInvalid=\{invalid \|\| storedInvalid\}/);
     assert.match(admin, /\{storedInvalid && \(\s+<ErrorMessage>\s+The stored value for this setting was not valid, so every gate is blocked\./);
+  });
+  test('the saved policy fingerprint is shown in its short form, from the resolver', () => {
+    assert.match(admin, /Fingerprint of the policy in effect: \{shortHash\(state\.policyHash\)\}/);
+    // With an invalid stored value the page says what the fingerprint is of, next to the error state.
+    assert.match(admin, /blocking\.length > 0 \? ' A stored value is not valid\. The fingerprint is of the policy with the default in its place\.' : ''/);
+    assert.match(admin, /import \{ shortHash \} from '\.\.\/policy\/panel\.js';/);
+    assert.match(read('src/resolvers/admin.js'), /policyHash: safePolicyHash\(policy\)/);
+    // The page never hashes anything itself: no crypto in a UI bundle.
+    for (const screen of SCREENS) assert.ok(!/node:crypto|receipt\.js/.test(read(screen)), screen);
   });
   test('every policy setting has a field or its own tab, so a save never drops one', async () => {
     const { DEFAULT_POLICY } = await import('../src/policy/defaults.js');

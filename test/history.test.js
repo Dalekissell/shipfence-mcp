@@ -1,0 +1,497 @@
+// Gate history against a fake key-value store: what is written, what is pruned, what a
+// failure does. The safety properties are that a history failure never changes a verdict and
+// that a receipt is never returned unless its record is stored.
+import { test, describe, mock, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+
+// Failures are injected on purpose here; their one-line warnings would drown the report.
+const warned = mock.method(console, 'warn', () => {});
+
+const store = new Map();
+const faults = { read: false, write: false, prune: false, get: false };
+const ops = { queries: 0, transactions: 0, batchDeletes: 0 };
+const clone = (v) => (v === undefined ? v : structuredClone(v));
+mock.module('@forge/kvs', {
+  namedExports: {
+    WhereConditions: { beginsWith: (v) => ({ beginsWith: v }) },
+    kvs: {
+      get: async (k) => {
+        if (faults.get) throw new Error('storage down: get');
+        return clone(store.get(k));
+      },
+      set: async (k, v) => {
+        store.set(k, clone(v));
+      },
+      batchDelete: async (items) => {
+        ops.batchDeletes += 1;
+        if (faults.prune) throw new Error('storage down: batchDelete');
+        assert.ok(items.length <= 25, 'a batch holds at most 25 keys');
+        for (const { key } of items) store.delete(key);
+        return { successfulKeys: items, failedKeys: [] };
+      },
+      // All or nothing, like the real transaction.
+      transact: () => {
+        const sets = [];
+        const t = {
+          set: (k, v) => (sets.push([k, clone(v)]), t),
+          execute: async () => {
+            ops.transactions += 1;
+            if (faults.write) throw new Error('storage down: transaction');
+            for (const [k, v] of sets) store.set(k, v);
+          },
+        };
+        return t;
+      },
+      // Pages of 100 in key order, like the real store.
+      query: () => {
+        let prefix = '';
+        let from = 0;
+        const q = {
+          where: (_f, c) => ((prefix = c.beginsWith), q),
+          limit: () => q,
+          cursor: (c) => ((from = Number(c)), q),
+          getMany: async () => {
+            ops.queries += 1;
+            if (faults.read) throw new Error('storage down: query');
+            const all = [...store.entries()].filter(([k]) => k.startsWith(prefix)).sort(([a], [b]) => (a < b ? -1 : 1));
+            return {
+              results: all.slice(from, from + 100).map(([key, value]) => ({ key, value: clone(value) })),
+              nextCursor: from + 100 < all.length ? String(from + 100) : undefined,
+            };
+          },
+        };
+        return q;
+      },
+    },
+  },
+});
+mock.module('@forge/api', { defaultExport: {}, namedExports: { route: (await import('@forge/api')).route } });
+
+const { recordRun, pinRun, loadHistory, safePolicyHash, RUN_PREFIX, RECEIPT_PREFIX, MAX_RUNS_PER_TARGET, MAX_INPUT_BYTES, NOT_RECORDED, VIA } = await import('../src/lib/history.js');
+const { evaluateAndRecord } = await import('../src/lib/gate.js');
+const { evaluateGate } = await import('../src/policy/engine.js');
+const { fingerprint, reproduce, policyHash, FINGERPRINT } = await import('../src/policy/receipt.js');
+const { V1_SITUATIONS } = await import('./fixtures/v1-situations.js');
+
+const T0 = Date.parse('2026-12-10T12:00:00.000Z');
+const at = (minutes) => new Date(T0 + minutes * 60000).toISOString();
+const SCOPE = { projectKey: 'SHIP', issueKey: 'SHIP-1', releaseTag: null, serviceName: 'payments' };
+const blocker = (n) => ({ key: `SHIP-${n}`, summary: `MARKER-SUMMARY ${n}`, priority: 'Highest', labels: [], fixVersions: [], statusCategory: 'new', url: `https://x/browse/SHIP-${n}` });
+const DOC = { id: '9001', title: 'MARKER-TITLE runbook', lastUpdated: at(-60 * 48), url: 'https://x/wiki/9001' };
+const engineInput = (over = {}) => ({ target: 'SHIP-1', serviceName: 'payments', gatedIssueKey: 'SHIP-1', now: at(0), issues: [], incidents: [], docs: [DOC], overrides: [], sources: {}, ...over });
+const scopeFor = (target) => (target === 'SHIP-1' ? SCOPE : { projectKey: 'SHIP', issueKey: null, releaseTag: target.split(':')[2] ?? null, serviceName: null });
+const record = (over = {}, via = 'panel') => {
+  const input = engineInput(over);
+  return recordRun({ result: evaluateGate(input), scope: scopeFor(input.target), input, via });
+};
+const runs = () => [...store.entries()].filter(([k]) => k.startsWith(RUN_PREFIX));
+const receipts = () => [...store.entries()].filter(([k]) => k.startsWith(RECEIPT_PREFIX));
+const runFor = (receipt) => store.get(store.get(`${RECEIPT_PREFIX}${receipt}`)?.runKey);
+// A different state per n: n open blockers.
+const stateN = (n, minute) => ({ issues: Array.from({ length: n }, (_, i) => blocker(i + 100)), now: at(minute) });
+
+beforeEach(() => {
+  store.clear();
+  Object.assign(faults, { read: false, write: false, prune: false, get: false });
+  Object.assign(ops, { queries: 0, transactions: 0, batchDeletes: 0 });
+});
+
+describe('a state-change log, not a run log', () => {
+  test('the first run writes one record and one index key, and returns its fingerprint', async () => {
+    const r = await record();
+    assert.match(r.receipt, FINGERPRINT);
+    assert.equal(r.stateSince, at(0));
+    assert.equal(r.warning, null);
+    assert.equal(r.policyHash, policyHash({}));
+    assert.equal(store.size, 2);
+    const [[key, value]] = runs();
+    assert.match(key, new RegExp(`^gate-run:v1:SHIP-1:\\d{13}:${r.receipt.slice(0, 16)}$`));
+    assert.deepEqual(store.get(`${RECEIPT_PREFIX}${r.receipt}`), { target: 'SHIP-1', runKey: key, at: at(0) });
+    assert.equal(value.fingerprint, r.receipt);
+    assert.equal(fingerprint(value), r.receipt);
+    assert.equal(value.via, 'panel');
+    assert.equal(value.pinned, false);
+    assert.deepEqual(Object.keys(value).sort(), ['at', 'engine', 'fingerprint', 'inputs', 'inputsHash', 'overrideId', 'pinned', 'policy', 'policyHash', 'rawVerdict', 'rules', 'scope', 'score', 'seq', 'stateHash', 'target', 'v', 'verdict', 'verdictLabel', 'via']);
+    assert.equal(reproduce(value), true);
+  });
+
+  test('the same state again writes nothing and returns the first receipt', async () => {
+    const first = await record();
+    const again = await record({ now: at(5) }, 'mcp');
+    assert.equal(again.receipt, first.receipt);
+    assert.equal(again.stateSince, at(0));
+    assert.equal(store.size, 2);
+    assert.equal(ops.transactions, 1);
+    assert.equal(runs()[0][1].via, 'panel'); // who saw the state first
+  });
+
+  test('one evaluation costs one read; an unchanged state costs no write', async () => {
+    await record();
+    Object.assign(ops, { queries: 0, transactions: 0, batchDeletes: 0 });
+    await record({ now: at(1) });
+    assert.deepEqual(ops, { queries: 1, transactions: 0, batchDeletes: 0 });
+  });
+
+  test('a changed state writes a new record and index key; changing back writes a third', async () => {
+    const clean = await record();
+    const blocked = await record(stateN(1, 1));
+    assert.notEqual(blocked.receipt, clean.receipt);
+    assert.equal(blocked.stateSince, at(1));
+    assert.equal(runs().length, 2);
+    assert.equal(receipts().length, 2);
+    const back = await record({ now: at(2) });
+    assert.notEqual(back.receipt, clean.receipt);
+    assert.equal(back.stateSince, at(2));
+    assert.equal(runs().length, 3);
+  });
+
+  test('the newest record is the one written last, whatever order the store lists keys in', async () => {
+    await record();
+    await record(stateN(1, 1));
+    const again = await record({ ...stateN(1, 2) });
+    assert.equal(again.stateSince, at(1));
+    assert.equal(runs().length, 2);
+    assert.deepEqual(runs().map(([, v]) => v.seq).sort(), [1, 2]);
+  });
+
+  test('state changes within one millisecond keep the order they were written in', async () => {
+    const receiptsInOrder = [];
+    for (let n = 0; n < 12; n += 1) receiptsInOrder.push((await record(stateN(n, 0))).receipt); // the same instant every time
+    assert.equal(new Set(receiptsInOrder).size, 12);
+    assert.deepEqual((await loadHistory('SHIP-1')).runs.map((r) => r.receipt), [...receiptsInOrder].reverse());
+    // The last state written is the current one: asking again writes nothing.
+    const again = await record(stateN(11, 0));
+    assert.equal(again.receipt, receiptsInOrder[11]);
+    assert.equal(runs().length, 12);
+  });
+
+  test('a clock that steps back does not make an older state current again', async () => {
+    await record(stateN(0, 100));
+    const blocked = await record(stateN(1, 0)); // written later, with an earlier time
+    const again = await record(stateN(1, 1));
+    assert.equal(again.receipt, blocked.receipt);
+    assert.equal(runs().length, 2);
+    assert.deepEqual((await loadHistory('SHIP-1')).runs.map((r) => r.verdict), ['BLOCK', 'PASS']);
+  });
+});
+
+describe('what is stored', () => {
+  test('no summary, page title, account id, approver or reason, in the record or the index', async () => {
+    const override = { id: 'o-1', target: 'SHIP-1', approver: 'MARKER-APPROVER', reason: 'MARKER-REASON approved', recordedBy: 'MARKER-ACCOUNT', createdAt: at(-5), expiresAt: at(60), covers: [{ rule: 'NO_OPEN_BLOCKERS', code: 'OPEN_BLOCKERS', ids: ['SHIP-100'] }] };
+    const r = await record({ ...stateN(1, 0), overrides: [override], incidents: [{ key: 'OPS-1', summary: 'MARKER-SUMMARY outage', priority: 'Low', labels: [], services: [], statusCategory: 'new' }] });
+    const value = runFor(r.receipt);
+    assert.equal(value.verdictLabel, 'PASS (OVERRIDDEN)');
+    assert.equal(value.overrideId, 'o-1');
+    const serialised = JSON.stringify([...store.entries()]);
+    assert.doesNotMatch(serialised, /MARKER-/);
+    assert.doesNotMatch(serialised, /https?:/);
+    assert.ok(serialised.includes('SHIP-100') && serialised.includes('9001'));
+  });
+
+  test('inputs over the size guard are left out and flagged; the receipt still covers them', async () => {
+    const many = Array.from({ length: 900 }, (_, i) => ({ key: `SHIP-${i + 1000}`, summary: 's', priority: 'Low', labels: ['a-label-of-some-length', 'another-label'], fixVersions: ['v2.4.0'], statusCategory: 'new' }));
+    const big = await record({ issues: many });
+    const value = runFor(big.receipt);
+    assert.equal(value.inputs, null);
+    assert.equal(value.inputsOmitted, true);
+    assert.equal(reproduce(value), 'inputs-not-stored');
+    assert.equal(fingerprint(value), big.receipt);
+    assert.ok(JSON.stringify(value).length < MAX_INPUT_BYTES);
+    // One issue fewer is a different receipt, so the omitted inputs are still hashed.
+    store.clear();
+    const smaller = await record({ issues: many.slice(1) });
+    assert.notEqual(runFor(smaller.receipt).inputsHash, value.inputsHash);
+    // A small run keeps its inputs and is not flagged.
+    store.clear();
+    const small = runFor((await record({ now: at(9) })).receipt);
+    assert.ok(small.inputs !== null && !('inputsOmitted' in small));
+  });
+});
+
+describe('storage per target is capped', () => {
+  test('the 51st state prunes the oldest record and its index key', async () => {
+    const all = [];
+    for (let n = 0; n < MAX_RUNS_PER_TARGET; n += 1) all.push(await record(stateN(n, n)));
+    assert.equal(runs().length, 50);
+    assert.equal(receipts().length, 50);
+    const next = await record(stateN(50, 50));
+    assert.equal(runs().length, 50);
+    assert.equal(receipts().length, 50);
+    assert.equal(runFor(all[0].receipt), undefined);
+    assert.equal(store.has(`${RECEIPT_PREFIX}${all[0].receipt}`), false);
+    assert.ok(runFor(all[1].receipt));
+    assert.ok(runFor(next.receipt));
+  });
+
+  test('however many states a target goes through, 50 records and 50 index keys remain', async () => {
+    for (let n = 0; n < 130; n += 1) await record(stateN(n % 7, n));
+    assert.equal(runs().length, 50);
+    assert.equal(receipts().length, 50);
+    for (const [, value] of runs()) assert.ok(store.has(`${RECEIPT_PREFIX}${value.fingerprint}`));
+  });
+
+  test('a pinned record is never pruned', async () => {
+    const first = await record(stateN(0, 0));
+    assert.equal(await pinRun('SHIP-1', first.receipt), true);
+    assert.equal(runFor(first.receipt).pinned, true);
+    for (let n = 1; n <= 70; n += 1) await record(stateN(n % 5 === 0 ? 5 : n % 5, n));
+    assert.ok(runFor(first.receipt), 'the pinned record is still stored');
+    assert.equal(fingerprint(runFor(first.receipt)), first.receipt);
+    assert.equal(runs().length, 51); // the newest 50 and the pinned one
+    assert.equal(receipts().length, 51);
+  });
+
+  test('a backlog over the cap is cleared in batches of 25 keys', async () => {
+    faults.prune = true;
+    for (let n = 0; n < 80; n += 1) await record(stateN(n % 7, n));
+    assert.equal(runs().length, 80);
+    faults.prune = false;
+    await record(stateN(9, 80));
+    assert.equal(runs().length, 50);
+    assert.equal(receipts().length, 50);
+  });
+
+  test('the record just written is never pruned, even when its time is older than the rest', async () => {
+    for (let n = 0; n < MAX_RUNS_PER_TARGET; n += 1) await record(stateN(n % 7, n + 100));
+    const late = await record(stateN(9, 0)); // a clock that went backwards
+    assert.match(late.receipt, FINGERPRINT);
+    assert.ok(runFor(late.receipt), 'the receipt that was returned is stored');
+  });
+});
+
+describe('pinning', () => {
+  test('only a stored record for that exact target can be pinned', async () => {
+    const r = await record();
+    assert.equal(await pinRun('SHIP-2', r.receipt), false);
+    assert.equal(await pinRun('SHIP-1', 'f'.repeat(64)), false);
+    assert.equal(await pinRun('SHIP-1', 'not-a-receipt'), false);
+    assert.equal(await pinRun('SHIP-1', null), false);
+    assert.equal(runFor(r.receipt).pinned, false);
+    assert.equal(await pinRun('SHIP-1', r.receipt), true);
+    assert.equal(await pinRun('SHIP-1', r.receipt), true);
+    assert.equal(runFor(r.receipt).pinned, true);
+  });
+
+  test('a pin is kept when the very same run is written again', async () => {
+    const first = await record(stateN(0, 0));
+    await pinRun('SHIP-1', first.receipt);
+    await record(stateN(1, 0));
+    const same = await record(stateN(0, 0)); // same inputs at the same instant: the same fingerprint and key
+    assert.equal(same.receipt, first.receipt);
+    assert.equal(runFor(first.receipt).pinned, true);
+    assert.equal(runs().length, 2);
+  });
+
+  test('a storage failure is a no, not an error', async () => {
+    const r = await record();
+    faults.get = true;
+    assert.equal(await pinRun('SHIP-1', r.receipt), false);
+  });
+
+  test('an index key that points at a different record pins nothing', async () => {
+    const a = await record();
+    const b = await record(stateN(1, 1));
+    store.set(`${RECEIPT_PREFIX}${a.receipt}`, { ...store.get(`${RECEIPT_PREFIX}${a.receipt}`), runKey: store.get(`${RECEIPT_PREFIX}${b.receipt}`).runKey });
+    assert.equal(await pinRun('SHIP-1', a.receipt), false);
+    assert.equal(runFor(b.receipt).pinned, false);
+  });
+});
+
+describe('a history failure never fakes a receipt', () => {
+  test('read failure: no receipt, the warning, nothing written', async () => {
+    faults.read = true;
+    const r = await record();
+    assert.deepEqual(r, { receipt: null, stateSince: null, policyHash: policyHash({}), warning: NOT_RECORDED });
+    assert.equal(NOT_RECORDED, 'This run was not recorded.');
+    assert.equal(store.size, 0);
+    assert.equal(ops.transactions, 0);
+  });
+
+  test('write failure: no receipt, the warning, and neither the record nor the index key is stored', async () => {
+    faults.write = true;
+    const r = await record();
+    assert.deepEqual(r, { receipt: null, stateSince: null, policyHash: policyHash({}), warning: NOT_RECORDED });
+    assert.equal(store.size, 0);
+  });
+
+  test('write failure on a changed state does not hand back the previous state\'s receipt', async () => {
+    const clean = await record();
+    faults.write = true;
+    const blocked = await record(stateN(1, 1));
+    assert.equal(blocked.receipt, null);
+    assert.equal(blocked.warning, NOT_RECORDED);
+    assert.equal(runs().length, 1);
+    assert.equal(runs()[0][1].fingerprint, clean.receipt);
+  });
+
+  test('prune failure: the run is stored, so its receipt stands', async () => {
+    for (let n = 0; n < MAX_RUNS_PER_TARGET; n += 1) await record(stateN(n % 7, n));
+    faults.prune = true;
+    const r = await record(stateN(9, 60));
+    assert.match(r.receipt, FINGERPRINT);
+    assert.equal(r.warning, null);
+    assert.ok(runFor(r.receipt));
+  });
+
+  test('a caller that does not say who it is, or says something unknown, is not recorded', async () => {
+    for (const via of [undefined, null, '', 'cli', 'PANEL', 7]) {
+      const input = engineInput();
+      const r = await recordRun({ result: evaluateGate(input), scope: SCOPE, input, via });
+      assert.equal(r.receipt, null, String(via));
+      assert.equal(r.warning, NOT_RECORDED);
+    }
+    assert.equal(store.size, 0);
+    assert.deepEqual([...VIA], ['panel', 'mcp', 'rovo', 'validator', 'board']);
+  });
+
+  test('a damaged newest record is replaced, not quoted', async () => {
+    const first = await record();
+    const [[key, value]] = runs();
+    store.set(key, { ...value, score: 1 }); // no longer matches its own fingerprint
+    const again = await record({ now: at(3) });
+    assert.notEqual(again.receipt, first.receipt);
+    assert.equal(fingerprint(runFor(again.receipt)), again.receipt);
+    assert.equal(again.stateSince, at(3));
+  });
+
+  test('a result the receipt cannot describe is not recorded and does not throw', async () => {
+    const input = engineInput();
+    const result = { ...evaluateGate(input), score: NaN };
+    const r = await recordRun({ result, scope: SCOPE, input, via: 'panel' });
+    assert.equal(r.receipt, null);
+    assert.equal(r.warning, NOT_RECORDED);
+    assert.equal(store.size, 0);
+    assert.equal((await recordRun({ result: null, scope: SCOPE, input, via: 'panel' })).receipt, null);
+    assert.equal(safePolicyHash({ maxStaleDocDays: 31 }), policyHash({ maxStaleDocDays: 31 }));
+  });
+
+  test('more records under the key prefix than the read cap: not recorded, rather than acting on a partial list', async () => {
+    for (let n = 0; n < 501; n += 1) store.set(`${RUN_PREFIX}SHIP-1:${String(n).padStart(13, '0')}:x`, { target: 'ship-1', at: at(n), fingerprint: 'x' });
+    const r = await record();
+    assert.equal(r.receipt, null);
+    assert.equal(r.warning, NOT_RECORDED);
+    await assert.rejects(() => loadHistory('SHIP-1'));
+  });
+});
+
+describe('two targets that share a key prefix', () => {
+  // keyPart maps '+' and '/' to '-' and upper-cases, so these three targets share one prefix.
+  const A = 'release:SHIP:v1+a';
+  const B = 'release:SHIP:v1-a';
+  const C = 'release:SHIP:V1/A';
+
+  test('each sees only its own records', async () => {
+    const a = await record({ target: A, gatedIssueKey: null });
+    const b = await record({ ...stateN(1, 1), target: B, gatedIssueKey: null });
+    const c = await record({ ...stateN(2, 2), target: C, gatedIssueKey: null });
+    const keys = runs().map(([k]) => k);
+    assert.ok(keys.every((k) => k.startsWith('gate-run:v1:RELEASE:SHIP:V1-A:')), 'one key prefix');
+    for (const [target, mine] of [[A, a], [B, b], [C, c]]) {
+      const h = await loadHistory(target);
+      assert.deepEqual(h.runs.map((r) => r.receipt), [mine.receipt], target);
+      assert.equal(h.changes.first, true);
+    }
+  });
+
+  test("one target's writes never prune the other's records", async () => {
+    for (let n = 0; n < MAX_RUNS_PER_TARGET; n += 1) await record({ ...stateN(n % 7, n), target: A, gatedIssueKey: null });
+    for (let n = 0; n < 5; n += 1) await record({ ...stateN(n, 100 + n), target: B, gatedIssueKey: null });
+    assert.equal((await loadHistory(A)).runs.length, 50);
+    assert.equal((await loadHistory(B)).runs.length, 5);
+    assert.equal(runs().length, 55);
+  });
+
+  test("one target's receipt cannot pin or be pinned through the other", async () => {
+    const a = await record({ target: A, gatedIssueKey: null });
+    assert.equal(await pinRun(B, a.receipt), false);
+    assert.equal(runFor(a.receipt).pinned, false);
+  });
+});
+
+describe('loadHistory', () => {
+  test('newest first, with what changed between the two newest, and nothing that was not stored for show', async () => {
+    const clean = await record({}, 'mcp');
+    const blocked = await record(stateN(2, 30));
+    const h = await loadHistory('SHIP-1');
+    assert.equal(h.kept, 50);
+    assert.deepEqual(h.runs.map((r) => r.receipt), [blocked.receipt, clean.receipt]);
+    assert.deepEqual(Object.keys(h.runs[0]).sort(), ['at', 'overridden', 'policyHash', 'rawVerdict', 'receipt', 'rules', 'score', 'verdict', 'verdictLabel', 'via']);
+    assert.deepEqual([h.runs[0].via, h.runs[1].via], ['panel', 'mcp']);
+    assert.deepEqual(h.changes.verdict, { from: 'PASS', to: 'BLOCK' });
+    assert.deepEqual(h.changes.rules[0].added, ['SHIP-100', 'SHIP-101']);
+    assert.deepEqual(h.runs[0].rules[0], { rule: 'NO_OPEN_BLOCKERS', status: 'BLOCK', code: 'OPEN_BLOCKERS', ids: ['SHIP-100', 'SHIP-101'] });
+  });
+
+  test('an empty history is empty, not an error; a failed read throws for the caller to report', async () => {
+    assert.deepEqual(await loadHistory('SHIP-1'), { runs: [], changes: null, kept: 50 });
+    faults.read = true;
+    await assert.rejects(() => loadHistory('SHIP-1'));
+  });
+
+  test('at most the newest 50 are shown, even when pinned records make the store hold more', async () => {
+    const first = await record(stateN(0, 0));
+    await pinRun('SHIP-1', first.receipt);
+    for (let n = 1; n <= 60; n += 1) await record(stateN((n % 5) + 1, n));
+    const h = await loadHistory('SHIP-1');
+    assert.equal(h.runs.length, 50);
+    assert.ok(!h.runs.some((r) => r.receipt === first.receipt));
+  });
+});
+
+// The property the whole feature rests on: whatever history does, the engine's answer is the
+// answer. Each fixture situation is run plain, then through the gate's own recording step
+// with history working, switched off and failing in each way.
+describe('a verdict is identical with history on, off or failing', () => {
+  const engineOnly = ({ scope, receipt, stateSince, policyHash: hash, ...rest }) => ({ ...rest, warnings: rest.warnings.filter((w) => w.rule !== 'HISTORY') });
+  const historyWarnings = (r) => r.warnings.filter((w) => w.rule === 'HISTORY');
+  const MODES = {
+    on: { opts: { via: 'panel' }, receipt: true },
+    'on, same state again': { opts: { via: 'mcp' }, receipt: true, keepStore: true },
+    off: { opts: { via: 'validator', record: false }, receipt: false, silent: true },
+    'read failing': { opts: { via: 'panel' }, fault: 'read', receipt: false },
+    'write failing': { opts: { via: 'panel' }, fault: 'write', receipt: false },
+    'prune failing': { opts: { via: 'panel' }, fault: 'prune', receipt: true },
+    'caller not named': { opts: {}, receipt: false },
+  };
+
+  for (const { name, input } of V1_SITUATIONS) {
+    test(name, async () => {
+      const plain = JSON.stringify(evaluateGate(input));
+      const scope = scopeFor(input.target);
+      for (const [mode, { opts, fault, receipt, silent, keepStore }] of Object.entries(MODES)) {
+        if (!keepStore) store.clear();
+        Object.assign(faults, { read: false, write: false, prune: false, get: false });
+        if (fault) faults[fault] = true;
+        const r = await evaluateAndRecord(structuredClone(input), { scope, ...opts });
+
+        assert.equal(JSON.stringify(engineOnly(r)), plain, `${mode}: the engine result is untouched`);
+        assert.deepEqual(r.scope, scope);
+        assert.equal(r.policyHash, policyHash(input.policy), mode);
+        if (receipt) {
+          assert.match(r.receipt, FINGERPRINT, mode);
+          assert.equal(runFor(r.receipt)?.fingerprint, r.receipt, `${mode}: the receipt's record is stored`);
+          assert.equal(typeof r.stateSince, 'string');
+          assert.deepEqual(historyWarnings(r), [], mode);
+        } else {
+          assert.equal(r.receipt, null, mode);
+          assert.equal(r.stateSince, null, mode);
+          assert.deepEqual(historyWarnings(r), silent ? [] : [{ rule: 'HISTORY', message: 'This run was not recorded.' }], mode);
+          assert.equal(runs().length, 0, `${mode}: nothing was stored`);
+        }
+      }
+    });
+  }
+
+  test('switched off means no read and no write at all', async () => {
+    await evaluateAndRecord(engineInput(), { scope: SCOPE, via: 'validator', record: false });
+    assert.deepEqual(ops, { queries: 0, transactions: 0, batchDeletes: 0 });
+    assert.equal(store.size, 0);
+  });
+
+  test('scope notes are kept, and come before the history warning', async () => {
+    faults.read = true;
+    const r = await evaluateAndRecord(engineInput(), { scope: SCOPE, via: 'panel', notes: [{ rule: 'SCOPE', message: 'note' }] });
+    assert.deepEqual(r.warnings.map((w) => w.rule), ['SCOPE', 'HISTORY']);
+    assert.equal(r.verdict, 'PASS');
+  });
+});

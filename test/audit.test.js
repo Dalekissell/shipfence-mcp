@@ -33,3 +33,24 @@ test('audit comment without gate snapshot or recorder still renders', () => {
   assert.ok(flat.includes('unknown'));
   assert.ok(!flat.includes('Gate at time'));
 });
+
+test('the receipt of the gate run is cited as a fingerprint, verifiable in ShipFence', () => {
+  const receipt = 'ab'.repeat(32);
+  const flat = JSON.stringify(overrideAuditAdf(o, { recordedBy: 'acc-1', gate: { rawVerdict: 'BLOCK', score: 20 }, receipt }));
+  assert.ok(flat.includes(`"text":"Gate receipt: "`));
+  assert.ok(flat.includes(`${receipt} (fingerprint of that run, verifiable in ShipFence)`));
+  assert.ok(!/cryptographic|proof|signed/i.test(flat));
+});
+
+test('with no stored record the comment says no receipt was kept, and never invents one', () => {
+  for (const receipt of [undefined, null, '']) {
+    const flat = JSON.stringify(overrideAuditAdf(o, { recordedBy: 'acc-1', gate: { rawVerdict: 'BLOCK', score: 20 }, receipt }));
+    assert.ok(flat.includes('Gate receipt: '));
+    assert.ok(flat.includes('none kept for this run'));
+    assert.ok(!flat.includes('verifiable in ShipFence'));
+  }
+});
+
+test('the receipt line belongs to the gate snapshot: no snapshot, no line', () => {
+  assert.ok(!JSON.stringify(overrideAuditAdf(o, { receipt: 'ab'.repeat(32) })).includes('Gate receipt'));
+});
