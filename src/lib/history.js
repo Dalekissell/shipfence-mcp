@@ -169,7 +169,9 @@ async function store({ result, scope, input, via, hash }) {
     .execute();
 
   try {
-    await prune([{ key, value: record }, ...existing].sort(newestFirst), key);
+    // A second write of the same state in the same millisecond lands on the key it already
+    // had. That key is counted once, or one record too many would be pruned.
+    await prune([{ key, value: record }, ...existing.filter((e) => e.key !== key)].sort(newestFirst), key);
   } catch (e) {
     // The run is stored and its receipt is good. The next write prunes again.
     console.warn('gate history prune failed', e?.name);

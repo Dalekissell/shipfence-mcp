@@ -264,3 +264,17 @@ describe('admin page', () => {
     assert.deepEqual([...new Set(fields), 'freezeWindows'].sort(), Object.keys(DEFAULT_POLICY).sort());
   });
 });
+
+describe('policy page first render', () => {
+  const admin = read('src/frontend/admin.jsx');
+  test('the form is set before the state, and the page is never drawn without a form', () => {
+    // Forge renders after each state update on its own. With the state set first, the page
+    // was drawn once with no form and threw on load.
+    const apply = /const apply = \(res, okText\) => \{[\s\S]*?\n  \};/.exec(admin);
+    assert.ok(apply, 'apply is found');
+    const body = apply[0];
+    assert.ok(body.indexOf('setForm(toForm(res.data.policy));') > -1);
+    assert.ok(body.indexOf('setForm(toForm(res.data.policy));') < body.indexOf('setState(res.data);'), 'setForm comes first');
+    assert.match(admin, /if \(!form\) return <Spinner label="Loading policy" \/>;/);
+  });
+});
