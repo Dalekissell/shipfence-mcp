@@ -111,6 +111,17 @@ export async function fetchIncidents(requester, policy, baseUrl) {
   }
 }
 
+/**
+ * A link to a Confluence page built from its id alone. The link Confluence itself offers
+ * carries the page title in its path, and page titles are never shown to a caller who may
+ * not be able to open the page. A page whose id is not a number gets no link, and neither
+ * does a site address that is not https.
+ */
+export function pageUrl(base, id) {
+  const pageId = String(id ?? '');
+  return /^https:\/\//.test(String(base ?? '')) && /^[0-9]+$/.test(pageId) ? `${base}/pages/viewpage.action?pageId=${pageId}` : null;
+}
+
 export async function fetchRunbooks(requester, scope) {
   try {
     const cql = runbookCql(scope);
@@ -126,7 +137,7 @@ export async function fetchRunbooks(requester, scope) {
         id: String(r.content.id),
         title: r.content.title || r.title || 'Untitled',
         lastUpdated: r.lastModified || r.content.version?.when || null,
-        url: base && r.content._links?.webui ? `${base}${r.content._links.webui}` : null,
+        url: pageUrl(base, r.content.id),
       }));
     return { ok: true, items };
   } catch (e) {

@@ -153,6 +153,7 @@ const { handler: panel } = await import('../src/resolvers/index.js');
 const { recordOverride } = await import('../src/lib/gate.js');
 const { savePolicy, saveFreezeWindows, resetPolicy } = await import('../src/lib/store.js');
 const { validate: validateTransition } = await import('../src/workflow/validator.js');
+const { pageUrl } = await import('../src/lib/sources.js');
 
 const issue = (key, over = {}) => ({
   key,
@@ -396,13 +397,34 @@ describe('evaluate-release-gate action', () => {
     assert.equal(r.rules[0].code, 'SOURCE_UNAVAILABLE');
   });
 
-  test('stale runbook warns; the page title is withheld but the link is given', async () => {
-    site.pages = [page('Payments rollback runbook', daysAgo(45))];
+  test('stale runbook warns; the page title is withheld, and the link is built from the page id alone', async () => {
+    // Confluence's own link carries the title in its path. It must not be passed on.
+    site.pages = [{ content: { id: '424242', type: 'page', title: 'MARKER-TITLE rollback runbook', _links: { webui: '/spaces/OPS/pages/424242/MARKER-TITLE+rollback+runbook', tinyui: '/x/MARKER' } }, lastModified: daysAgo(45) }];
     const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
     assert.equal(r.verdict, 'WARN');
     assert.equal(r.score, 85);
-    assert.equal(r.evidenceLinks[0].url, 'https://demo.atlassian.net/wiki/spaces/OPS/pages/Payments rollback runbook');
+    assert.equal(r.evidenceLinks[0].url, 'https://demo.atlassian.net/wiki/pages/viewpage.action?pageId=424242');
     assert.equal(r.evidenceLinks[0].label, 'Runbook page (45 day(s) old)');
+    assert.doesNotMatch(JSON.stringify(r), /MARKER/);
+    // The panel gets the same link.
+    const viaPanel = (await invokePanel('evaluate')).data;
+    assert.doesNotMatch(JSON.stringify(viaPanel), /MARKER/);
+    assert.match(JSON.stringify(viaPanel), /viewpage\.action\?pageId=424242/);
+  });
+
+  test('a page whose id is not a number gets no link, and no Confluence site address means no link', async () => {
+    assert.equal(pageUrl('https://demo.atlassian.net/wiki', '424242'), 'https://demo.atlassian.net/wiki/pages/viewpage.action?pageId=424242');
+    assert.equal(pageUrl('https://demo.atlassian.net/wiki', 424242), 'https://demo.atlassian.net/wiki/pages/viewpage.action?pageId=424242');
+    for (const id of ['Payments rollback runbook', '42/../x', '42?x=1', '42&title=x', ' 42', '', null, undefined]) {
+      assert.equal(pageUrl('https://demo.atlassian.net/wiki', id), null, JSON.stringify(id));
+    }
+    for (const base of ['', null, undefined, 'http://demo.atlassian.net/wiki', 'javascript:alert(1)', '//demo.atlassian.net/wiki', 'demo.atlassian.net/wiki']) {
+      assert.equal(pageUrl(base, '424242'), null, JSON.stringify(base));
+    }
+    site.pages = [page('Payments rollback runbook', daysAgo(45))];
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(r.verdict, 'WARN');
+    assert.deepEqual(r.evidenceLinks.filter((l) => l.rule === 'RUNBOOK_FRESHNESS').map((l) => l.url), []);
   });
 
   test('a blog post is not a runbook', async () => {
@@ -1694,16 +1716,53 @@ describe('the override audit comment cites the receipt', () => {
     assert.equal(runsStored().length, 2);
   });
 
-  test('the pinned record survives 60 later state changes', async () => {
+  test('the pinned record survives 60 later state changes', async (t) => {
+    // The clock is stepped by hand so each state change has its own millisecond.
+    const base = Date.now();
+    t.mock.timers.enable({ apis: ['Date'], now: base });
     site.issues = [SECURITY_BUG];
     const blocked = (await invokePanel('evaluate')).data;
+    t.mock.timers.setTime(base + 1);
     await invokePanel('override', OVERRIDE);
     for (let n = 0; n < 60; n += 1) {
+      t.mock.timers.setTime(base + 2 + n);
       site.pages = n % 2 ? [page('Payments rollback runbook', daysAgo(2))] : [page('Payments rollback runbook', daysAgo(45))];
       await invokePanel('evaluate');
     }
     assert.ok(runsStored().some((x) => x.fingerprint === blocked.receipt && x.pinned === true));
     assert.equal(runsStored().length, 51);
+  });
+
+  test('a state that comes back within one millisecond is counted once when old records are pruned', async (t) => {
+    const base = Date.now();
+    t.mock.timers.enable({ apis: ['Date'], now: base });
+    const fresh = [page('Payments rollback runbook', new Date(base - 2 * 86400000).toISOString())];
+    const stale = [page('Payments rollback runbook', new Date(base - 45 * 86400000).toISOString())];
+    for (let n = 0; n < 55; n += 1) {
+      t.mock.timers.setTime(base + n);
+      site.pages = n % 2 ? fresh : stale;
+      await invokePanel('evaluate');
+    }
+    assert.equal(runsStored().length, 50);
+    // Fresh, stale, fresh again, all inside one millisecond: the third write has the same
+    // state, time and key as the first.
+    t.mock.timers.setTime(base + 1000);
+    const receipts = [];
+    for (const pages of [fresh, stale, fresh]) {
+      site.pages = pages;
+      receipts.push((await invokePanel('evaluate')).data.receipt);
+    }
+    assert.equal(receipts[0], receipts[2]);
+    assert.notEqual(receipts[0], receipts[1]);
+    assert.equal(runsStored().length, 50);
+    // Each receipt handed out is still a stored record with its index key.
+    for (const receipt of receipts) {
+      assert.ok(runsStored().some((x) => x.fingerprint === receipt), receipt);
+      assert.ok(store.has(`gate-receipt:v1:${receipt}`), receipt);
+    }
+    // The state that came back is the newest record.
+    const newest = runsStored().sort((a, b) => b.seq - a.seq)[0];
+    assert.equal(newest.fingerprint, receipts[2]);
   });
 
   test('history down: the override is still recorded, and the comment says no receipt was kept', async () => {

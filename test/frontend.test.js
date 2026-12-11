@@ -264,3 +264,39 @@ describe('admin page', () => {
     assert.deepEqual([...new Set(fields), 'freezeWindows'].sort(), Object.keys(DEFAULT_POLICY).sort());
   });
 });
+
+describe('policy page first render', () => {
+  const admin = read('src/frontend/admin.jsx');
+  test('the form is set before the state, and the page is never drawn without a form', () => {
+    // Forge renders after each state update on its own. With the state set first, the page
+    // was drawn once with no form and threw on load.
+    const apply = /const apply = \(res, okText\) => \{[\s\S]*?\n  \};/.exec(admin);
+    assert.ok(apply, 'apply is found');
+    const body = apply[0];
+    assert.ok(body.indexOf('setForm(toForm(res.data.policy));') > -1);
+    assert.ok(body.indexOf('setForm(toForm(res.data.policy));') < body.indexOf('setState(res.data);'), 'setForm comes first');
+    assert.match(admin, /if \(!form\) return <Spinner label="Loading policy" \/>;/);
+  });
+
+  test('the no-form guard sits in the page component, after the hooks and before the form is first read', () => {
+    const app = admin.slice(admin.indexOf('function App() {'));
+    const guard = app.indexOf('if (!form) return <Spinner label="Loading policy" />;');
+    const noState = app.indexOf('if (!state) {');
+    const firstRead = app.indexOf('parsePolicyForm(form)');
+    const lastHook = Math.max(app.lastIndexOf('useState('), app.lastIndexOf('useEffect('));
+    for (const [name, at] of Object.entries({ guard, noState, firstRead, lastHook })) assert.ok(at > -1, `${name} is found`);
+    assert.ok(lastHook < guard, 'no hook runs after an early return');
+    assert.ok(noState < guard, 'the no-state message comes first');
+    assert.ok(guard < firstRead, 'the guard comes before the form is read');
+  });
+
+  test('the first load, save and reset all go through apply, which sets the form first', () => {
+    assert.match(admin, /call\('getPolicy'\)\.then\(\(res\) => apply\(res, null\)\);/);
+    assert.match(admin, /apply\(await call\('savePolicy'/);
+    assert.match(admin, /const res = await call\('resetPolicy'\);\s+setConfirmReset\(false\);\s+apply\(res, /);
+    // Outside apply, the state is only set where a form already exists (after a window save).
+    const app = admin.slice(admin.indexOf('function App() {'));
+    const settersOfState = [...app.matchAll(/\bsetState\(/g)].length;
+    assert.equal(settersOfState, 2, 'apply and onWindowsSaved are the only places that set the state');
+  });
+});

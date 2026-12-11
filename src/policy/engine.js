@@ -105,6 +105,10 @@ function invalidPolicyResult(rule, key) {
   };
 }
 
+// An evidence id is returned to every caller and kept in history, so it must never be text a
+// person wrote. A page with no id gets this in its place, never its title.
+const NO_PAGE_ID = 'runbook';
+
 /** Map a priority name or label set to an incident severity (P1..P4) or null. */
 export function normalizeSeverity({ severity, priority, labels } = {}) {
   const direct = String(severity ?? '').trim().toUpperCase();
@@ -235,7 +239,7 @@ export function evaluateRunbook(docs, policy, now, sources = {}) {
 
   const freshest = list[0];
   const age = Number.isFinite(freshest.ageDays) ? `${freshest.ageDays} day(s) old` : 'last-updated date unknown';
-  const evidence = [{ kind: KIND.PAGE, id: String(freshest.id ?? freshest.title), safeLabel: `Runbook page (${age})`, label: `${freshest.title} (${age})`, url: freshest.url ?? null }];
+  const evidence = [{ kind: KIND.PAGE, id: String(freshest.id ?? NO_PAGE_ID), safeLabel: `Runbook page (${age})`, label: `${freshest.title} (${age})`, url: freshest.url ?? null }];
 
   if (freshest.ageDays > policy.maxStaleDocDays) {
     return {

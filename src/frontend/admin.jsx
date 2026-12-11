@@ -570,8 +570,10 @@ function App() {
   const apply = (res, okText) => {
     setBusy(null);
     if (res.ok) {
-      setState(res.data);
+      // The form is set before the state. Forge renders after each of these on its own, and
+      // the page reads the form as soon as there is a state.
       setForm(toForm(res.data.policy));
+      setState(res.data);
       setInvalid([]);
       setMessage(okText ? { appearance: 'success', text: okText } : null);
     } else {
@@ -599,6 +601,8 @@ function App() {
       </SectionMessage>
     );
   }
+  // The page below reads the form. Never draw it without one.
+  if (!form) return <Spinner label="Loading policy" />;
 
   const candidate = parsePolicyForm(form);
   const preset = detectPreset(candidate);
