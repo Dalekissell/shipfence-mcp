@@ -2,7 +2,7 @@
 
 ShipFence MCP is an Atlassian Forge app for Jira, Jira Service Management and Confluence. It decides whether a release is ready to ship. It returns PASS, WARN or BLOCK with a score, the failing rules and links to the evidence.
 
-For one Jira issue or project, ShipFence reads three things: open blocker issues, active incidents for the service, and the rollback runbook in Confluence. It shows the verdict in a Jira issue panel, with one line saying what was checked. It also exposes the same check as a Rovo MCP server, so Claude Code and other MCP clients can ask for a verdict before they open a pull request, merge, or deploy. The same check is available as a Rovo agent in Rovo chat.
+For one Jira issue or project, ShipFence reads three things: open blocker issues, active incidents for the service, and the rollback runbook in Confluence. It shows the verdict in a Jira issue panel, with one line saying what was checked, and can refuse a Jira workflow transition while a release is blocked. It also exposes the same check as a Rovo MCP server, so Claude Code and other MCP clients can ask for a verdict before they open a pull request, merge, or deploy. The same check is available as a Rovo agent in Rovo chat.
 
 Entered in Atlassian Codegeist 2026, category Apps for Software Teams, with the bonus for Best App with Atlassian MCP.
 
@@ -53,15 +53,17 @@ An unreadable source can never be overridden. Nobody can accept a risk they cann
   - `admin.js`: policy form parsing, strict validation, the change diff and the change history.
   - `audit.js`: the override audit comment in Atlassian Document Format.
   - `redact.js`: limits the evidence text an MCP caller receives.
+- `src/policy/remedy.js`: fixed wording for refusal messages. Pure: no Forge imports.
 - `src/lib/gate.js`: `runGate` and `recordOverride`. The panel resolver and the MCP actions both call these. Both read Jira and Confluence as the app.
 - `src/lib/sources.js`: Jira and Confluence calls. Each returns `{ ok, items, error }` and does not throw.
 - `src/lib/store.js`: policy, policy change history and overrides in Forge key-value storage.
 - `src/resolvers/index.js`: the panel resolver. It checks the viewer's access and permissions as the viewing user.
 - `src/resolvers/admin.js`: the admin page resolver. Every call checks the Administer Jira permission as the viewer.
 - `src/mcp/actions.js`: the three MCP action handlers. They run as the app and check the caller's permissions themselves.
+- `src/workflow/validator.js`: the Jira workflow validator. It refuses a transition while the gate is BLOCK.
 - `src/frontend/index.jsx`: the panel UI (UI Kit, native rendering).
 - `src/frontend/admin.jsx`: the ShipFence policy admin page (UI Kit, native rendering).
-- `test/`: 202 tests covering the engine, inputs, the audit comment, redaction, the MCP actions and panel resolver against a fake Atlassian site, and the policy admin page (`test/admin.test.js`).
+- `test/`: 242 tests covering the engine, inputs, the audit comment, redaction, the MCP actions and panel resolver against a fake Atlassian site, the policy admin page (`test/admin.test.js`), and the workflow validator (`test/validator.test.js`).
 - `scripts/lint-local.mjs`: offline lint and manifest check. `scripts/bundle-check.mjs`: offline build with the Forge CLI's bundler. `scripts/seed_demo.sh`: demo data.
 
 ## Setup
@@ -174,6 +176,24 @@ Conversation starters:
 - What is blocking this release?
 - What are the ShipFence policy rules?
 
+## Enforce in a Jira workflow
+
+A Jira admin can add the validator "ShipFence release gate" to a workflow transition. While the gate for the issue being moved is BLOCKED, the validator tells Jira to refuse the transition, with a message giving the score, the blocking rules and up to three item keys per rule. The message never contains issue summaries or page titles.
+
+Put it on the transition that means "ship", such as Done to Released, not on one that ordinary work uses, such as a shared Done or Create. The gate looks at the whole release, or the whole project when the issue has no fix version, and at anything linked to the issue. So on a shared transition every issue in the release is held back while any blocker is open.
+
+An issue never blocks its own transition, so a single open blocker can still be closed. The panel and MCP tools still count it. Under the default policy, which allows no open blockers, two open blockers on a shared transition hold each other back. The ways out are an audited override, removing the blocker label, changing the priority, or moving the validator to the ship transition.
+
+WARN and CLEAR TO SHIP let the transition through, and so does an audited override recorded in the issue panel. A new failure the override does not cover refuses the transition again.
+
+The validator fails closed. If the gate cannot be run or takes longer than 15 seconds, it answers "refuse". It also refuses when a source cannot be read, unless the `failClosed` policy setting is off. What is not yet confirmed on a live site is listed under "Known limits".
+
+The gate is read as the app, so the result does not depend on who moves the issue.
+
+To add it, open the workflow editor, select the transition, add a validator and choose "ShipFence release gate". No configuration is needed. To stop enforcing it, remove that validator from the transition in the same editor. Menu wording in Jira can differ.
+
+`jira:workflowValidator` with a function is a Preview feature in Forge ([Atlassian reference](https://developer.atlassian.com/platform/forge/manifest-reference/modules/jira-workflow-validator/)). It is not yet confirmed on a live site for team-managed projects, so use a company-managed project if the validator is not listed.
+
 ## Policy configuration
 
 Policy has three layers, lowest to highest:
@@ -249,6 +269,8 @@ The `get-policy-rules` tool also returns `policyLastChangedAt`: the time of the 
 - With `incidentProjectKeys` empty, the incident search covers every project the app can see.
 - Issue keys, severities and the verdict are returned even for issues whose summary is withheld.
 - Incident matching uses labels and components, not the "Affected services" field.
+- The workflow validator has not run on a live site yet. Whether Jira refuses the transition and shows the message as described, and what Jira does if the validator function cannot be reached or times out at the platform level, are not documented. Treat enforcement as best effort until confirmed.
+- On a transition shared by ordinary work, two or more open blockers hold each other back under the default policy (see "Enforce in a Jira workflow").
 
 ## Judges
 

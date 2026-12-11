@@ -2,7 +2,7 @@
 // Every value that reaches JQL or CQL passes through here first.
 
 const PROJECT_KEY = /^[A-Z][A-Z0-9_]{1,9}$/;
-const ISSUE_KEY = /^([A-Z][A-Z0-9_]{1,9})-[1-9][0-9]{0,8}$/;
+export const ISSUE_KEY = /^([A-Z][A-Z0-9_]{1,9})-[1-9][0-9]{0,8}$/;
 const SERVICE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
 const RELEASE_TAG = /^[A-Za-z0-9][A-Za-z0-9 ._+\-/]{0,63}$/;
 

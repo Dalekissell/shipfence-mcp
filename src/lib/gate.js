@@ -49,7 +49,13 @@ async function resolveScope(rawInput, reader) {
   return { scope, notes };
 }
 
-export async function runGate(rawInput, { reader, now = new Date() }) {
+/**
+ * `excludeIssueKey` leaves one issue out of the blocker and incident lists. Only the workflow
+ * validator sets it, to ask "may this issue move?": an issue must not block its own
+ * transition, or an open blocker could never be closed. The panel and the MCP tools never
+ * set it, so every surface that reports on a release counts every open item.
+ */
+export async function runGate(rawInput, { reader, now = new Date(), excludeIssueKey = null }) {
   const { scope, notes } = await resolveScope(rawInput, reader);
   const target = gateTarget(scope);
   const storedPolicy = await loadStoredPolicy();
@@ -63,13 +69,14 @@ export async function runGate(rawInput, { reader, now = new Date() }) {
     loadOverrides(target, now),
   ]);
 
+  const notSelf = (items) => (excludeIssueKey ? items.filter((i) => i.key !== excludeIssueKey) : items);
   const result = evaluateGate({
     target,
     serviceName: scope.serviceName,
     policy: storedPolicy,
     now,
-    issues: blockers.items,
-    incidents: incidents.items,
+    issues: notSelf(blockers.items),
+    incidents: notSelf(incidents.items),
     docs: runbooks.items,
     overrides,
     sources: {
