@@ -418,7 +418,9 @@ describe('evaluate-release-gate action', () => {
     for (const id of ['Payments rollback runbook', '42/../x', '42?x=1', '42&title=x', ' 42', '', null, undefined]) {
       assert.equal(pageUrl('https://demo.atlassian.net/wiki', id), null, JSON.stringify(id));
     }
-    assert.equal(pageUrl('', '424242'), null);
+    for (const base of ['', null, undefined, 'http://demo.atlassian.net/wiki', 'javascript:alert(1)', '//demo.atlassian.net/wiki', 'demo.atlassian.net/wiki']) {
+      assert.equal(pageUrl(base, '424242'), null, JSON.stringify(base));
+    }
     site.pages = [page('Payments rollback runbook', daysAgo(45))];
     const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
     assert.equal(r.verdict, 'WARN');

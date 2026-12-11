@@ -114,11 +114,12 @@ export async function fetchIncidents(requester, policy, baseUrl) {
 /**
  * A link to a Confluence page built from its id alone. The link Confluence itself offers
  * carries the page title in its path, and page titles are never shown to a caller who may
- * not be able to open the page. A page whose id is not a number gets no link.
+ * not be able to open the page. A page whose id is not a number gets no link, and neither
+ * does a site address that is not https.
  */
 export function pageUrl(base, id) {
   const pageId = String(id ?? '');
-  return base && /^[0-9]+$/.test(pageId) ? `${base}/pages/viewpage.action?pageId=${pageId}` : null;
+  return /^https:\/\//.test(String(base ?? '')) && /^[0-9]+$/.test(pageId) ? `${base}/pages/viewpage.action?pageId=${pageId}` : null;
 }
 
 export async function fetchRunbooks(requester, scope) {

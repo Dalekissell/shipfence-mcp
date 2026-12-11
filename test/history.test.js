@@ -287,6 +287,21 @@ describe('storage per target is capped', () => {
     for (const [, value] of runs()) assert.ok(store.has(`${RECEIPT_PREFIX}${value.fingerprint}`));
   });
 
+  test('a pinned state written again at the same instant stays pinned and is not pruned', async () => {
+    const first = await record(stateN(0, 0));
+    assert.equal(await pinRun('SHIP-1', first.receipt), true);
+    await record(stateN(1, 0));
+    // The first state again, at the same instant: the same record, on the same key.
+    const again = await record(stateN(0, 0));
+    assert.equal(again.receipt, first.receipt);
+    assert.equal(runFor(first.receipt).pinned, true);
+    assert.equal(runs().length, 2);
+    for (let n = 1; n <= 60; n += 1) await record(stateN(n % 5 === 0 ? 5 : n % 5, n));
+    assert.equal(runFor(first.receipt).pinned, true);
+    assert.equal(runs().length, 51);
+    assert.equal(receipts().length, 51);
+  });
+
   test('a pinned record is never pruned', async () => {
     const first = await record(stateN(0, 0));
     assert.equal(await pinRun('SHIP-1', first.receipt), true);

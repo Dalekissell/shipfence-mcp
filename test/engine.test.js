@@ -209,6 +209,15 @@ describe('Rule 2 NO_ACTIVE_INCIDENTS', () => {
 });
 
 describe('Rule 3 RUNBOOK_FRESHNESS', () => {
+  test('the evidence id is the page id, and a page with no id never gets its title as an id', () => {
+    const withId = evaluateRunbook([{ id: '9001', title: 'MARKER-TITLE runbook', lastUpdated: daysAgo(1) }], P, NOW);
+    assert.equal(withId.evidence[0].id, '9001');
+    for (const id of [undefined, null]) {
+      const noId = evaluateRunbook([{ id, title: 'MARKER-TITLE runbook', lastUpdated: daysAgo(1) }], P, NOW);
+      assert.equal(noId.evidence[0].id, 'runbook');
+      assert.doesNotMatch(JSON.stringify({ id: noId.evidence[0].id, safeLabel: noId.evidence[0].safeLabel, message: noId.message }), /MARKER/);
+    }
+  });
   test('blocks when no runbook and one is required', () => {
     assert.equal(evaluateRunbook([], P, NOW).status, 'BLOCK');
   });
