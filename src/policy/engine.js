@@ -313,8 +313,12 @@ const inRelease = (issue, releaseTag) => (issue.fixVersions || []).some((v) => l
  * Open issues that carry the release's fix version, against `maxUnfinishedIssues`. Issues
  * that are in scope only because they are linked to the gated issue do not count. Uses the
  * issues the blocker search already returned, so it adds no Jira call.
+ *
+ * The gated issue itself is not counted: it is the item being asked about and is open by
+ * definition, so counting it would make a limit of 0 impossible to meet. Blockers are
+ * different: an open blocker that is the gated issue still blocks (see evaluateBlockers).
  */
-export function evaluateReleaseScope(issues, policy, releaseTag, sources = {}, policyInvalid = false) {
+export function evaluateReleaseScope(issues, policy, releaseTag, sources = {}, policyInvalid = false, gatedIssueKey = null) {
   const rule = RULES.RELEASE_SCOPE_COMPLETE;
   if (policyInvalid) return invalidPolicyResult(rule, 'maxUnfinishedIssues');
 
@@ -327,16 +331,17 @@ export function evaluateReleaseScope(issues, policy, releaseTag, sources = {}, p
   if (sourceFailed(sources, 'jira')) return failedSourceResult(rule, 'jira', sources, policy);
 
   const open = (issues || [])
-    .filter((i) => !isDone(i) && inRelease(i, releaseTag))
+    .filter((i) => !isDone(i) && inRelease(i, releaseTag) && !(gatedIssueKey && i.key === gatedIssueKey))
     .sort((a, b) => String(a.key).localeCompare(String(b.key)));
   const limit = policy.maxUnfinishedIssues;
+  const apart = gatedIssueKey ? `, not counting ${gatedIssueKey}` : '';
 
   if (open.length > limit) {
     return {
       rule,
       status: STATUS.BLOCK,
       code: CODE.UNFINISHED_WORK,
-      message: `${open.length} unfinished issue(s) in release "${releaseTag}"; policy allows ${limit}.`,
+      message: `${open.length} unfinished issue(s) in release "${releaseTag}"${apart}; policy allows ${limit}.`,
       evidence: open.map(issueEvidence),
     };
   }
@@ -344,7 +349,7 @@ export function evaluateReleaseScope(issues, policy, releaseTag, sources = {}, p
     rule,
     status: STATUS.PASS,
     code: CODE.OK,
-    message: `${open.length} unfinished issue(s) in release "${releaseTag}", within the limit of ${limit}.`,
+    message: `${open.length} unfinished issue(s) in release "${releaseTag}"${apart}, within the limit of ${limit}.`,
     evidence: [],
   };
 }
@@ -422,6 +427,7 @@ export function scoreFor(results) {
  * @param {string} input.target      override target, e.g. "SHIP-12" or "release:SHIP:v2.4.0"
  * @param {string} [input.serviceName]
  * @param {string} [input.releaseTag]  release in scope, if any (fix version name)
+ * @param {string} [input.gatedIssueKey] the issue being gated, if the gate is for one issue
  * @param {object} [input.policy]    stored policy (normalised here)
  * @param {Date|string|number} input.now
  * @param {Array}  [input.issues]    [{key, summary, priority, labels, fixVersions, statusCategory, url}]
@@ -431,7 +437,7 @@ export function scoreFor(results) {
  * @param {object} [input.sources]   {jira|incidents|confluence: {ok, error}}
  */
 export function evaluateGate(input) {
-  const { target, serviceName = null, releaseTag = null, now, issues, incidents, docs, overrides, sources = {} } = input || {};
+  const { target, serviceName = null, releaseTag = null, gatedIssueKey = null, now, issues, incidents, docs, overrides, sources = {} } = input || {};
   if (Number.isNaN(toTime(now))) throw new TypeError('evaluateGate: `now` must be a valid date');
   const { policy, invalid, blocking } = normalizePolicy(input && input.policy);
 
@@ -440,7 +446,7 @@ export function evaluateGate(input) {
     evaluateIncidents(incidents, policy, serviceName, sources),
     evaluateRunbook(docs, policy, now, sources),
     evaluateFreeze(policy, now, blocking.includes('freezeWindows')),
-    evaluateReleaseScope(issues, policy, releaseTag, sources, blocking.includes('maxUnfinishedIssues')),
+    evaluateReleaseScope(issues, policy, releaseTag, sources, blocking.includes('maxUnfinishedIssues'), typeof gatedIssueKey === 'string' && gatedIssueKey !== '' ? gatedIssueKey : null),
   ];
 
   const score = scoreFor(ruleResults);

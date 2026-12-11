@@ -887,13 +887,38 @@ describe('release scope through the gate', () => {
     site.issues = [story('SHIP-20', ['v2.4.0']), story('OTHER-5', []), story('SHIP-21', ['v9.9.9'])];
     const within = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
     assert.equal(within.verdict, 'PASS');
-    assert.equal(ruleOf(within, 'RELEASE_SCOPE_COMPLETE').message, '1 unfinished issue(s) in release "v2.4.0", within the limit of 1.');
+    assert.equal(ruleOf(within, 'RELEASE_SCOPE_COMPLETE').message, '1 unfinished issue(s) in release "v2.4.0", not counting SHIP-1, within the limit of 1.');
 
     site.issues = [...site.issues, story('SHIP-22', ['v2.3.0', 'v2.4.0'])];
     const over = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
     assert.equal(over.verdict, 'BLOCK');
-    assert.deepEqual(over.failedRules, [{ rule: 'RELEASE_SCOPE_COMPLETE', message: '2 unfinished issue(s) in release "v2.4.0"; policy allows 1.' }]);
+    assert.deepEqual(over.failedRules, [{ rule: 'RELEASE_SCOPE_COMPLETE', message: '2 unfinished issue(s) in release "v2.4.0", not counting SHIP-1; policy allows 1.' }]);
     assert.deepEqual(over.evidenceLinks.filter((l) => l.rule === 'RELEASE_SCOPE_COMPLETE').map((l) => l.label), ['SHIP-20: SHIP-20 summary', 'SHIP-22: SHIP-22 summary']);
+  });
+
+  test('the gated issue is not counted, so a limit of 0 means every other issue in the release is finished', async () => {
+    store.set('policy:v1', { maxUnfinishedIssues: 0 });
+    site.issues = [story('SHIP-1', ['v2.4.0'])];
+    const alone = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(alone.verdict, 'PASS');
+    assert.equal(ruleOf(alone, 'RELEASE_SCOPE_COMPLETE').message, '0 unfinished issue(s) in release "v2.4.0", not counting SHIP-1, within the limit of 0.');
+
+    site.issues = [story('SHIP-1', ['v2.4.0']), story('SHIP-20', ['v2.4.0'])];
+    const withOther = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(withOther.verdict, 'BLOCK');
+    assert.deepEqual(withOther.evidenceLinks.filter((l) => l.rule === 'RELEASE_SCOPE_COMPLETE').map((l) => l.label), ['SHIP-20: SHIP-20 summary']);
+
+    // A gate for the release as a whole has no gated issue, so it counts every open issue.
+    const release = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: 'v2.4.0' }, DEV);
+    assert.equal(ruleOf(release, 'RELEASE_SCOPE_COMPLETE').message, '2 unfinished issue(s) in release "v2.4.0"; policy allows 0.');
+  });
+
+  test('an open blocker that is the gated issue still blocks: only the unfinished-work count leaves it out', async () => {
+    store.set('policy:v1', { maxUnfinishedIssues: 0 });
+    site.issues = [issue('SHIP-1', { labels: ['security-critical'], fixVersions: [{ name: 'v2.4.0' }] })];
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(r.verdict, 'BLOCK');
+    assert.deepEqual(r.failedRules.map((f) => f.rule), ['NO_OPEN_BLOCKERS']);
   });
 
   test('summaries of unfinished issues are shown only where the caller can browse them', async () => {

@@ -805,6 +805,16 @@ describe('Rule 5 RELEASE_SCOPE_COMPLETE', () => {
     const { policy } = normalizePolicy({ maxUnfinishedIssues: 0 });
     assert.equal(evaluateReleaseScope([inV1('A-1')], policy, 'v1').code, 'UNFINISHED_WORK');
     assert.equal(evaluateReleaseScope([inV1('A-1')], policy, null).code, 'RELEASE_SCOPE_NOT_CHECKED');
+    // The gated issue is left out by exact key only; no key means every open issue counts.
+    assert.equal(evaluateReleaseScope([inV1('A-1')], policy, 'v1', {}, false, 'A-1').code, 'OK');
+    assert.equal(evaluateReleaseScope([inV1('A-1'), inV1('A-2')], policy, 'v1', {}, false, 'A-1').code, 'UNFINISHED_WORK');
+    assert.deepEqual(evaluateReleaseScope([inV1('A-1'), inV1('A-2')], policy, 'v1', {}, false, 'A-1').evidence.map((e) => e.id), ['A-2']);
+    assert.equal(evaluateReleaseScope([inV1('A-1')], policy, 'v1', {}, false, 'a-1').code, 'UNFINISHED_WORK');
+    assert.equal(evaluateReleaseScope([inV1('A-1')], policy, 'v1', {}, false, null).code, 'UNFINISHED_WORK');
+    for (const odd of ['', 0, true, {}, ['A-1']]) {
+      assert.equal(scopeRule(evaluateGate(cleanInput({ releaseTag: 'v1', gatedIssueKey: odd, policy: { maxUnfinishedIssues: 0 }, issues: [inV1('A-1')] }))).code, 'UNFINISHED_WORK', JSON.stringify(odd));
+    }
+    assert.equal(scopeRule(evaluateGate(cleanInput({ releaseTag: 'v1', gatedIssueKey: 'A-1', policy: { maxUnfinishedIssues: 0 }, issues: [inV1('A-1')] }))).code, 'OK');
     assert.equal(evaluateReleaseScope([inV1('A-1')], policy, 'v1', {}, true).code, 'POLICY_INVALID');
     // Raw data that is not a count never reads as "within the limit".
     for (const limit of [undefined, '0', -1, 1.5, NaN]) assert.equal(evaluateReleaseScope([inV1('A-1')], { maxUnfinishedIssues: limit }, 'v1').code, 'POLICY_INVALID', String(limit));

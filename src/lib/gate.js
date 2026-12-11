@@ -74,6 +74,7 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
     target,
     serviceName: scope.serviceName,
     releaseTag: scope.releaseTag,
+    gatedIssueKey: scope.issueKey,
     policy: storedPolicy,
     now,
     issues: notSelf(blockers.items),
