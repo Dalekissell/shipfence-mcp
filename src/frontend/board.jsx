@@ -35,7 +35,7 @@ import { boardOverrideNote, dueView, endedOverrides, noReceiptNote, rowName, row
 
 const TICK_MS = 60 * 1000;
 const ICON_COLOR = { blocked: 'color.icon.danger', warn: 'color.icon.warning', clear: 'color.icon.success', overridden: 'color.icon.discovery' };
-const ERROR_TITLES = { VERSIONS_UNAVAILABLE: 'Versions could not be loaded', NO_PROJECT: 'ShipFence could not identify the project' };
+const ERROR_TITLES = { VERSIONS_UNAVAILABLE: 'Versions could not be loaded', NO_PROJECT: 'Janus could not identify the project' };
 
 const HEAD = {
   cells: [
@@ -54,7 +54,7 @@ async function call(name, payload) {
   try {
     return await invoke(name, payload);
   } catch {
-    return { ok: false, code: 'ERROR', error: 'ShipFence could not reach the app. Try again.' };
+    return { ok: false, code: 'ERROR', error: 'Janus could not reach the app. Try again.' };
   }
 }
 
@@ -204,7 +204,7 @@ function Board({ board, now, onOpen }) {
         <EmptyState
           header="No unreleased versions"
           headingLevel={2}
-          description="ShipFence checks each unreleased version in this project. Create a version in Releases, then come back here. Or open any issue and use the ShipFence release gate panel."
+          description="Janus checks each unreleased version in this project. Create a version in Releases, then come back here. Or open any issue and use the Janus release gate panel."
           primaryAction={board.releasesUrl ? <LinkButton href={board.releasesUrl}>Open Releases</LinkButton> : undefined}
         />
       ) : (
@@ -227,7 +227,7 @@ function Board({ board, now, onOpen }) {
         <Subtle>
           Fixed rules, no AI in the verdict. Results are from {relativeTime(board.checkedAt, now)} ({utcTime(board.checkedAt)}).
         </Subtle>
-        <Subtle>Rows show issue keys only. Overrides are recorded on an issue, in its ShipFence panel.</Subtle>
+        <Subtle>Rows show issue keys only. Overrides are recorded on an issue, in its Janus panel.</Subtle>
       </Stack>
     </Stack>
   );
@@ -295,7 +295,7 @@ function App() {
             </LoadingButton>
           )}
         </Inline>
-        <Text color="color.text.subtle">Every unreleased version in this project, checked against the ShipFence policy.</Text>
+        <Text color="color.text.subtle">Every unreleased version in this project, checked against the Janus policy.</Text>
       </Stack>
 
       {forbidden && (

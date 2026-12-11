@@ -228,7 +228,7 @@ function Notices({ gate }) {
       {policy.length > 0 && (
         <SectionMessage appearance="warning" title="Policy has invalid values">
           {policy.map((message) => (
-            <Text key={message}>{message} An admin can fix this on the ShipFence policy page.</Text>
+            <Text key={message}>{message} An admin can fix this on the Janus policy page.</Text>
           ))}
         </SectionMessage>
       )}
@@ -383,7 +383,7 @@ function GateHistory({ history, now }) {
   if (history.status === 'forbidden') {
     return (
       <SectionMessage appearance="warning" title="You cannot see this history">
-        <Text>ShipFence shows gate history to people who can see this issue.</Text>
+        <Text>Janus shows gate history to people who can see this issue.</Text>
       </SectionMessage>
     );
   }
@@ -643,7 +643,7 @@ export function GateDetail({ gate, error, errorCode, running = false, history, o
   if (errorCode === 'FORBIDDEN') {
     return (
       <SectionMessage appearance="warning" title="You cannot see this gate">
-        <Text>ShipFence shows the gate to people who can browse this issue's project.</Text>
+        <Text>Janus shows the gate to people who can browse this issue's project.</Text>
       </SectionMessage>
     );
   }

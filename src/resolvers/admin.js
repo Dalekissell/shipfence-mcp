@@ -18,7 +18,7 @@ const KNOWN_CODES = new Set(['INVALID_POLICY', 'FORBIDDEN']);
 const adminOnly = (fn) => async (req) => {
   try {
     if ((await viewerIsJiraAdmin(api.asUser())) !== true) {
-      const err = new Error('Only Jira administrators can view or change the ShipFence policy.');
+      const err = new Error('Only Jira administrators can view or change the Janus policy.');
       err.code = 'FORBIDDEN';
       throw err;
     }
@@ -29,7 +29,7 @@ const adminOnly = (fn) => async (req) => {
     return {
       ok: false,
       code: known ? e.code : 'ERROR',
-      error: known ? e.message : 'ShipFence could not complete the request. Try again.',
+      error: known ? e.message : 'Janus could not complete the request. Try again.',
       invalid: e.invalid || [],
     };
   }

@@ -932,7 +932,7 @@
   "warnings": [
    {
     "rule": "NO_ACTIVE_INCIDENTS",
-    "message": "Incidents were not checked: no issue type named in incidentIssueTypes exists on this site. Correct the names, or turn off the incident check, on the ShipFence policy page."
+    "message": "Incidents were not checked: no issue type named in incidentIssueTypes exists on this site. Correct the names, or turn off the incident check, on the Janus policy page."
    }
   ],
   "evidenceLinks": [
@@ -954,7 +954,7 @@
     "rule": "NO_ACTIVE_INCIDENTS",
     "status": "WARN",
     "code": "NO_INCIDENT_TYPE",
-    "message": "Incidents were not checked: no issue type named in incidentIssueTypes exists on this site. Correct the names, or turn off the incident check, on the ShipFence policy page.",
+    "message": "Incidents were not checked: no issue type named in incidentIssueTypes exists on this site. Correct the names, or turn off the incident check, on the Janus policy page.",
     "evidence": []
    },
    {

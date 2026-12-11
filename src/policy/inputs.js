@@ -22,7 +22,7 @@ const clean = (v) => (typeof v === 'string' ? v.trim() : v == null ? '' : String
 
 /**
  * Normalise gate inputs from the MCP client or the panel.
- * Accepts a project key or issue key in `projectKey` too, so `/shipfence-check SHIP-12` works.
+ * Accepts a project key or issue key in `projectKey` too, so `/janus-check SHIP-12` works.
  */
 export function parseGateInput(raw = {}) {
   let projectKey = clean(raw.projectKey).toUpperCase();

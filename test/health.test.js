@@ -40,7 +40,7 @@ describe('setup check rows', () => {
     ]);
     assert.equal(rowOf('runbook').detail, 'A runbook page was found. The freshest is 2 days old.');
     assert.equal(rowOf('incidents').detail, 'Found: [System] Incident. The incident search works.');
-    assert.equal(rowOf('permission').detail, "ShipFence can check a caller's Jira permissions. Tested with your account on SHIP.");
+    assert.equal(rowOf('permission').detail, "Janus can check a caller's Jira permissions. Tested with your account on SHIP.");
     assert.equal(rowOf('policy-hash').detail, 'Policy in effect: abababababab. A verdict made with this policy shows the same value in its footer.');
     assert.equal(rowOf('policy-hash').value, HASH);
   });
@@ -98,8 +98,8 @@ describe('setup check rows', () => {
   test('a failed source is said to block only where policy blocks: with "Block when a source cannot be read" off it warns', () => {
     const lenient = { ...POLICY, failClosed: false };
     const down = { jiraSearch: { ok: false, httpStatus: 503 }, runbooks: { ok: false, httpStatus: 401 }, incidents: { ok: false, httpStatus: 400, step: 'search' } };
-    assert.equal(rowOf('jira', down).detail, 'ShipFence could not search Jira issues (HTTP 503). Every gate is blocked until it can.');
-    assert.equal(rowOf('jira', down, lenient).detail, 'ShipFence could not search Jira issues (HTTP 503). Every gate warns until it can.');
+    assert.equal(rowOf('jira', down).detail, 'Janus could not search Jira issues (HTTP 503). Every gate is blocked until it can.');
+    assert.equal(rowOf('jira', down, lenient).detail, 'Janus could not search Jira issues (HTTP 503). Every gate warns until it can.');
     assert.equal(rowOf('incidents', down).detail, 'The incident search failed (HTTP 400). Every gate is blocked.');
     assert.equal(rowOf('incidents', down, lenient).detail, 'The incident search failed (HTTP 400). Every gate warns.');
     // The runbook row does not say "Not checked" beside a Failed status.
@@ -116,7 +116,7 @@ describe('setup check rows', () => {
     assert.equal(statusOf('jira'), 'ok');
     const failed = rowOf('jira', { jiraSearch: { ok: false, httpStatus: 403, body: 'SECRET', message: 'SECRET' } });
     assert.equal(failed.status, 'fail');
-    assert.equal(failed.detail, 'ShipFence could not search Jira issues (HTTP 403). Every gate is blocked until it can.');
+    assert.equal(failed.detail, 'Janus could not search Jira issues (HTTP 403). Every gate is blocked until it can.');
     assert.ok(!JSON.stringify(failed).includes('SECRET'));
     assert.match(rowOf('jira', { jiraSearch: { ok: false, httpStatus: null } }).detail, /\(request failed\)/);
     assert.match(rowOf('jira', { jiraSearch: { ok: false, httpStatus: '500 <html>' } }).detail, /\(request failed\)/);
@@ -126,7 +126,7 @@ describe('setup check rows', () => {
     const failed = rowOf('confluence', { runbooks: { ok: false, httpStatus: 401 } });
     assert.equal(failed.status, 'fail');
     assert.match(failed.detail, /could not search Confluence \(HTTP 401\)/);
-    assert.equal(failed.fix, 'Install ShipFence on Confluence for this site, then run the setup check again.');
+    assert.equal(failed.fix, 'Install Janus on Confluence for this site, then run the setup check again.');
   });
 
   test('runbook: fresh is ok, stale warns, none fails when policy requires one, and it fails with Confluence', () => {
@@ -201,7 +201,7 @@ describe('setup check rows', () => {
   test('external MCP access is never claimed: the row says it cannot be detected and points to the README', () => {
     const mcp = rowOf('mcp');
     assert.equal(mcp.status, 'info');
-    assert.equal(mcp.detail, 'Not checked: ShipFence cannot detect whether external MCP access is switched on for this site.');
+    assert.equal(mcp.detail, 'Not checked: Janus cannot detect whether external MCP access is switched on for this site.');
     assert.equal(mcp.fix, 'To check it by hand, follow "Enable the MCP tools for external clients" in the README.');
     // Whatever the probes said, this row is the same.
     assert.deepEqual(rowOf('mcp', { jiraSearch: { ok: false, httpStatus: 500 } }), mcp);
@@ -213,7 +213,7 @@ describe('setup check rows', () => {
     const ids = rows().map((r) => r.id);
     for (const [source, id] of Object.entries(ROW_FOR)) {
       assert.ok(ids.includes(id), source);
-      assert.match(unverifiedText({ status: 'BLOCK', code: 'SOURCE_UNAVAILABLE', source }).body, /Ask a Jira admin to run the setup check on the ShipFence policy page\./);
+      assert.match(unverifiedText({ status: 'BLOCK', code: 'SOURCE_UNAVAILABLE', source }).body, /Ask a Jira admin to run the setup check on the Janus policy page\./);
     }
     // A fix version name is fixed on the version, not on the policy page.
     assert.doesNotMatch(unverifiedText({ status: 'BLOCK', code: 'SOURCE_UNAVAILABLE', source: 'release' }).body, /setup check/);
@@ -325,7 +325,7 @@ beforeEach(() => {
   calls.length = 0;
   kvsCalls.length = 0;
   Object.assign(kvsFault, { set: false, get: false, delete: false, mismatch: false, policyGet: false });
-  delete process.env.SHIPFENCE_POLICY;
+  delete process.env.JANUS_POLICY;
   site = {
     isAdmin: true,
     issueTypes: [{ id: '10001', name: 'Task' }, { id: '10005', name: '[System] Incident' }],
@@ -365,7 +365,7 @@ describe('admin resolver: healthCheck', () => {
   test('a non-admin is refused before anything is probed, read or written', async () => {
     site.isAdmin = false;
     const res = await invoke();
-    assert.deepEqual(res, { ok: false, code: 'FORBIDDEN', error: 'Only Jira administrators can view or change the ShipFence policy.', invalid: [] });
+    assert.deepEqual(res, { ok: false, code: 'FORBIDDEN', error: 'Only Jira administrators can view or change the Janus policy.', invalid: [] });
     assert.deepEqual(calls.map((c) => `${c.as} ${c.path.split('?')[0]}`), ['user /rest/api/3/mypermissions']);
     assert.deepEqual(kvsCalls, []);
   });

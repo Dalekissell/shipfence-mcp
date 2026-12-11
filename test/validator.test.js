@@ -22,9 +22,9 @@ describe('workflow validator', () => {
   test('BLOCK refuses the transition and says why', async () => {
     const r = await validatorFor(blockedGate())(ARGS);
     assert.equal(r.result, false);
-    assert.match(r.errorMessage, /^ShipFence: BLOCKED \(score 60\/100\)\./);
+    assert.match(r.errorMessage, /^Janus: BLOCKED \(score 60\/100\)\./);
     assert.match(r.errorMessage, /No open blockers: 1 open blocker issue\(s\); policy allows 0\. \(SHIP-7\)/);
-    assert.match(r.errorMessage, /Open the ShipFence panel on this issue/);
+    assert.match(r.errorMessage, /Open the Janus panel on this issue/);
   });
 
   test('WARN, PASS and an overridden PASS let the transition through', async () => {
@@ -146,13 +146,13 @@ describe('transition messages', () => {
 
   test('the message never exceeds 400 characters, keeps whole reasons and always ends with the pointer to the panel', () => {
     assert.equal(TRANSITION_MESSAGE_LIMIT, 400);
-    const pointer = /Open the ShipFence panel on this issue for the evidence\.$/;
+    const pointer = /Open the Janus panel on this issue for the evidence\.$/;
     for (const count of [1, 2, 3, 4, 5, 8, 30]) {
       const rules = Array.from({ length: count }, (_, i) => ({ rule: `RULE_${i}`, status: 'BLOCK', message: `${'x'.repeat(70)} end${i}.`, evidence: [{ safeLabel: `SHIP-${1000 + i}` }] }));
       const m = blockedTransitionMessage(blockedGate({ rules }));
       assert.ok(m.length <= TRANSITION_MESSAGE_LIMIT, `${count} rules gave ${m.length} characters`);
       assert.match(m, pointer);
-      assert.match(m, /^ShipFence: BLOCKED \(score 60\/100\)\. /);
+      assert.match(m, /^Janus: BLOCKED \(score 60\/100\)\. /);
       const shown = (m.match(/end\d+\. \(SHIP-\d+\)/g) || []).length;
       const hidden = Number((m.match(/And (\d+) more failing rule\(s\)\./) || [0, 0])[1]);
       assert.equal(shown + hidden, count, `${count} rules: ${shown} shown, ${hidden} counted`);
@@ -169,13 +169,13 @@ describe('transition messages', () => {
       ],
     }));
     assert.ok(m.length <= TRANSITION_MESSAGE_LIMIT, String(m.length));
-    assert.match(m, /No open blockers: .* No active incidents: .* Rollback runbook fresh: .* Open the ShipFence panel/);
+    assert.match(m, /No open blockers: .* No active incidents: .* Rollback runbook fresh: .* Open the Janus panel/);
     assert.doesNotMatch(m, /more failing rule/);
   });
 
   test('one reason too long to fit is counted, not cut', () => {
     const m = blockedTransitionMessage(blockedGate({ rules: [{ rule: 'NO_OPEN_BLOCKERS', status: 'BLOCK', message: 'y'.repeat(500), evidence: [] }] }));
-    assert.equal(m, 'ShipFence: BLOCKED (score 60/100). And 1 more failing rule(s). Open the ShipFence panel on this issue for the evidence.');
+    assert.equal(m, 'Janus: BLOCKED (score 60/100). And 1 more failing rule(s). Open the Janus panel on this issue for the evidence.');
   });
 
   test('evidence without a safe label is left out, and odd rule ids are shown as text', () => {
@@ -191,8 +191,8 @@ describe('transition messages', () => {
   });
 
   test('a result with no rules or score still gives a plain message', () => {
-    assert.equal(blockedTransitionMessage({ verdict: 'BLOCK' }), 'ShipFence: BLOCKED. Open the ShipFence panel on this issue for the evidence.');
-    assert.equal(blockedTransitionMessage(undefined), 'ShipFence: BLOCKED. Open the ShipFence panel on this issue for the evidence.');
+    assert.equal(blockedTransitionMessage({ verdict: 'BLOCK' }), 'Janus: BLOCKED. Open the Janus panel on this issue for the evidence.');
+    assert.equal(blockedTransitionMessage(undefined), 'Janus: BLOCKED. Open the Janus panel on this issue for the evidence.');
   });
 
   test('unknown refusal reasons fall back to the general message', () => {

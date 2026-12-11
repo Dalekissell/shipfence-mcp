@@ -297,7 +297,7 @@ describe('reproduce', () => {
   });
 
   test('true when a policy layer could not be read: both rules block with POLICY_INVALID and the marker text is not stored', () => {
-    for (const marker of ['unreadable SHIPFENCE_POLICY variable', 'unreadable stored policy']) {
+    for (const marker of ['unreadable JANUS_POLICY variable', 'unreadable stored policy']) {
       const r = run({ policy: { freezeWindows: marker, maxUnfinishedIssues: marker, maxStaleDocDays: 14 } });
       assert.equal(r.verdict, 'BLOCK');
       assert.deepEqual(r.rules.filter((x) => x.code === 'POLICY_INVALID').map((x) => x.rule), ['CHANGE_FREEZE', 'RELEASE_SCOPE_COMPLETE']);

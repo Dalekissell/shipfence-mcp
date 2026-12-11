@@ -1,4 +1,4 @@
-// Rovo MCP action handlers (exposed by the `rovo:mcp` module `shipfence-mcp`).
+// Rovo MCP action handlers (exposed by the `rovo:mcp` module `janus-mcp`).
 //
 // All product calls use api.asApp(). The verdict must be complete and identical for every
 // caller, and must not depend on a per-user grant when an external MCP client such as
@@ -37,7 +37,7 @@ const callerAccountId = (context) => {
 // An agent that cannot read a verdict must treat the gate as closed, so errors carry BLOCK.
 const fail = (e, withVerdict = true) => ({
   error: KNOWN_CODES.has(e.code) ? e.code : 'GATE_ERROR',
-  message: KNOWN_CODES.has(e.code) ? e.message : 'ShipFence could not complete the request.',
+  message: KNOWN_CODES.has(e.code) ? e.message : 'Janus could not complete the request.',
   ...(withVerdict ? { verdict: 'BLOCK' } : {}),
 });
 
@@ -55,7 +55,7 @@ export async function evaluateReleaseGate(payload = {}, context) {
   try {
     const { projectKey, issueKey } = parseGateInput(payload);
     const accountId = callerAccountId(context);
-    if (!accountId) return forbidden('ShipFence needs an identified Atlassian user.');
+    if (!accountId) return forbidden('Janus needs an identified Atlassian user.');
 
     const reader = api.asApp();
     const where = issueKey ? { issueKey } : { projectKey };
@@ -126,7 +126,7 @@ export async function recordGateOverride(payload = {}, context) {
 
     const { policy } = normalizePolicy(await loadStoredPolicy());
     if (!policy.allowMcpOverrides) {
-      return forbidden('Overrides through MCP are turned off by policy. Use the ShipFence panel on the Jira issue.', false);
+      return forbidden('Overrides through MCP are turned off by policy. Use the Janus panel on the Jira issue.', false);
     }
 
     const reader = api.asApp();

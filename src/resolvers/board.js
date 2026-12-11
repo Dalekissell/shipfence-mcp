@@ -35,7 +35,7 @@ const safe = (fn) => async (req) => {
   } catch (e) {
     const known = KNOWN_CODES.has(e.code);
     if (!known) console.error('board resolver failed', e.name);
-    return { ok: false, code: known ? e.code : 'ERROR', error: known ? e.message : 'ShipFence could not load the release gates. Try again.' };
+    return { ok: false, code: known ? e.code : 'ERROR', error: known ? e.message : 'Janus could not load the release gates. Try again.' };
   }
 };
 
@@ -43,7 +43,7 @@ resolver.define(
   'listGates',
   safe(async ({ context }) => {
     const projectKey = context?.extension?.project?.key;
-    if (!isProjectKey(projectKey)) throw refuse('NO_PROJECT', 'ShipFence could not identify the project from this page.');
+    if (!isProjectKey(projectKey)) throw refuse('NO_PROJECT', 'Janus could not identify the project from this page.');
 
     // The viewer's permission is asked inside the board's own time budget, as its first step,
     // and the gates are read as the app only after it says yes. No budget is passed here: the

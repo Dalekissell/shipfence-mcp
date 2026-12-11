@@ -19,7 +19,7 @@ const VIA = 'panel';
 // The issue key and the account come from the Forge context, never from the browser payload.
 const issueKeyFrom = (context) => context?.extension?.issue?.key;
 
-const safe = (fn, failed = 'ShipFence could not run the gate. Try again.') => async (req) => {
+const safe = (fn, failed = 'Janus could not run the gate. Try again.') => async (req) => {
   try {
     return { ok: true, data: await fn(req) };
   } catch (e) {
@@ -66,7 +66,7 @@ resolver.define(
   safe(async ({ context }) => {
     const { issueKey } = parseGateInput({ issueKey: issueKeyFrom(context) });
     if ((await viewerSeesIssue(api.asUser(), issueKey)) !== true) {
-      throw new ForbiddenError('ShipFence shows gate history to people who can see this issue.');
+      throw new ForbiddenError('Janus shows gate history to people who can see this issue.');
     }
     return loadHistory(issueKey);
   }, 'History could not be loaded. Try again.'),

@@ -87,13 +87,13 @@ const NOT_CHECKED = [CODE.INCIDENT_CHECK_OFF, CODE.RELEASE_SCOPE_NOT_CHECKED];
 const STATUS_WORDS = { PASS: 'Pass', WARN: 'Warn', BLOCK: 'Blocked' };
 const SOURCE_NAMES = { jira: 'Jira issues', incidents: 'incidents', confluence: 'Confluence', release: "the issue's fix version name" };
 const sourceName = (rule) => (Object.hasOwn(SOURCE_NAMES, rule?.source) ? SOURCE_NAMES[rule.source] : 'a source');
-// What to do about it. The setup check on the ShipFence policy page has a row for each
+// What to do about it. The setup check on the Janus policy page has a row for each
 // source named here (policy/health.js), so the advice points at something that is there.
 // A fix version name is fixed on the version itself.
 const sourceAdvice = (rule) =>
   rule?.source === 'release'
     ? 'Give the fix version a name with letters or numbers.'
-    : `Ask a Jira admin to run the setup check on the ShipFence policy page. It shows whether ShipFence can read ${sourceName(rule)}.`;
+    : `Ask a Jira admin to run the setup check on the Janus policy page. It shows whether Janus can read ${sourceName(rule)}.`;
 
 /** `unverified` (a source could not be read), `blocked`, `warn`, `off` (not checked) or `pass`. */
 export function ruleKind(rule) {
@@ -130,8 +130,8 @@ export function unverifiedText(rule) {
   const source = sourceName(rule);
   const body =
     rule?.status === STATUS.BLOCK
-      ? `ShipFence could not read ${source}, so it cannot say this check passes. No override can cover this. ${sourceAdvice(rule)}`
-      : `ShipFence could not read ${source}. Policy treats this as a warning, not a block.`;
+      ? `Janus could not read ${source}, so it cannot say this check passes. No override can cover this. ${sourceAdvice(rule)}`
+      : `Janus could not read ${source}. Policy treats this as a warning, not a block.`;
   return { body, error: typeof rule?.error === 'string' && rule.error !== '' ? `Error: ${rule.error}` : null };
 }
 
@@ -165,7 +165,7 @@ export function topReason(gate, now) {
   }
   if (ruleKind(first) !== 'unverified') return displayText(first.message);
   return first.status === STATUS.BLOCK
-    ? `Could not verify ${sourceName(first)}. The release is blocked until ShipFence can read it.`
+    ? `Could not verify ${sourceName(first)}. The release is blocked until Janus can read it.`
     : `Could not verify ${sourceName(first)}. Policy treats this as a warning.`;
 }
 

@@ -13,7 +13,7 @@ const RULE_NAMES = {
   RELEASE_SCOPE_COMPLETE: 'Release scope complete',
 };
 
-const NEXT_STEP = 'Open the ShipFence panel on this issue for the evidence.';
+const NEXT_STEP = 'Open the Janus panel on this issue for the evidence.';
 const MAX_KEYS = 3;
 
 const ruleName = (rule) => (Object.hasOwn(RULE_NAMES, rule) ? RULE_NAMES[rule] : String(rule));
@@ -32,7 +32,7 @@ function reasonFor(r) {
  */
 export function blockedTransitionMessage(result) {
   const score = Number.isFinite(result?.score) ? ` (score ${result.score}/100)` : '';
-  const head = `ShipFence: BLOCKED${score}.`;
+  const head = `Janus: BLOCKED${score}.`;
   const reasons = (result?.rules || []).filter((r) => r?.status === 'BLOCK').map(reasonFor);
 
   const parts = [head];
@@ -53,9 +53,9 @@ export function blockedTransitionMessage(result) {
 }
 
 const REFUSALS = {
-  NO_ISSUE: 'ShipFence could not tell which issue is being moved, so the transition is refused.',
-  TIMEOUT: 'ShipFence could not finish the release gate in time, so the transition is refused. Try again in a moment.',
-  ERROR: 'ShipFence could not run the release gate, so the transition is refused. Try again, or ask a Jira admin to check the app.',
+  NO_ISSUE: 'Janus could not tell which issue is being moved, so the transition is refused.',
+  TIMEOUT: 'Janus could not finish the release gate in time, so the transition is refused. Try again in a moment.',
+  ERROR: 'Janus could not run the release gate, so the transition is refused. Try again, or ask a Jira admin to check the app.',
 };
 
 /** Message for a transition refused because the gate could not be run at all (fail closed). */

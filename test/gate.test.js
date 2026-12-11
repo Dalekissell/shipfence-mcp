@@ -181,7 +181,7 @@ beforeEach(() => {
   calls.length = 0;
   failNextSet = false;
   Object.assign(historyFaults, { read: false, write: false, prune: false, pin: false });
-  delete process.env.SHIPFENCE_POLICY;
+  delete process.env.JANUS_POLICY;
   site = {
     issues: [],
     incidents: [],
@@ -516,17 +516,39 @@ describe('error text', () => {
 });
 
 describe('get-policy-rules action', () => {
-  test('SHIPFENCE_POLICY variable is applied, stored policy wins over it', async () => {
-    process.env.SHIPFENCE_POLICY = JSON.stringify({ maxStaleDocDays: 1, requireRollbackRunbook: false });
+  test('JANUS_POLICY variable is applied, stored policy wins over it', async () => {
+    process.env.JANUS_POLICY = JSON.stringify({ maxStaleDocDays: 1, requireRollbackRunbook: false });
     store.set('policy:v1', { requireRollbackRunbook: true });
     const { policy } = await getPolicyRules();
     assert.equal(policy.maxStaleDocDays, 1);
     assert.equal(policy.requireRollbackRunbook, true);
   });
 
-  test('a SHIPFENCE_POLICY that cannot be read keeps the strict defaults and reports the two fail-closed keys as blocking', async () => {
+  test('only JANUS_POLICY is read: the variable under the old product name changes nothing', async () => {
+    // Built from parts, so this file does not contain the old name.
+    const oldName = `${['SHIP', 'FENCE'].join('')}_POLICY`;
+    const defaults = await getPolicyRules();
+    assert.equal(defaults.policy.maxStaleDocDays, 30);
+    assert.equal(defaults.policy.requireRollbackRunbook, true);
+    try {
+      for (const value of [JSON.stringify({ maxStaleDocDays: 1, requireRollbackRunbook: false, failClosed: false }), '{not json']) {
+        process.env[oldName] = value;
+        const out = await getPolicyRules();
+        assert.deepEqual(out.policy, defaults.policy, value);
+        assert.deepEqual(out.invalidStoredKeys, [], value);
+        assert.deepEqual(out.blockingStoredKeys, [], value);
+      }
+      // The new name, set to the same value, is what is read.
+      process.env.JANUS_POLICY = JSON.stringify({ maxStaleDocDays: 1 });
+      assert.equal((await getPolicyRules()).policy.maxStaleDocDays, 1);
+    } finally {
+      delete process.env[oldName];
+    }
+  });
+
+  test('a JANUS_POLICY that cannot be read keeps the strict defaults and reports the two fail-closed keys as blocking', async () => {
     for (const value of ['{not json', '[]', '"text"', '7', 'null', 'true', '  ']) {
-      process.env.SHIPFENCE_POLICY = value;
+      process.env.JANUS_POLICY = value;
       const out = await getPolicyRules();
       assert.equal(out.policy.maxStaleDocDays, 30, value);
       assert.equal(out.policy.failClosed, true, value);
@@ -534,21 +556,21 @@ describe('get-policy-rules action', () => {
       assert.deepEqual(out.blockingStoredKeys, ['freezeWindows', 'maxUnfinishedIssues'], value);
       assert.deepEqual(out.invalidStoredKeys, ['freezeWindows', 'maxUnfinishedIssues'], value);
     }
-    process.env.SHIPFENCE_POLICY = '{}';
+    process.env.JANUS_POLICY = '{}';
     assert.deepEqual((await getPolicyRules()).blockingStoredKeys, []);
   });
 });
 
-describe('a SHIPFENCE_POLICY variable that is not a JSON object', () => {
+describe('a JANUS_POLICY variable that is not a JSON object', () => {
   const variableWarning = (r) => r.warnings.filter((w) => w.rule === 'POLICY_CONFIG');
   const freezeInVariable = () => JSON.stringify({ freezeWindows: [freeze('holiday', -1, 1, 'Holiday freeze')], maxUnfinishedIssues: 0 });
 
   test('it does not turn the new rules off: both block with POLICY_INVALID and a warning says the variable could not be read', async () => {
     // The intended value: a freeze is active. One typo later it must not read as "no freeze".
-    process.env.SHIPFENCE_POLICY = freezeInVariable();
+    process.env.JANUS_POLICY = freezeInVariable();
     assert.equal(ruleOf(await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV), 'CHANGE_FREEZE').code, 'FREEZE_ACTIVE');
     for (const value of [`${freezeInVariable()}}`, freezeInVariable().slice(1), '[1, 2]', '"off"', '0', 'null']) {
-      process.env.SHIPFENCE_POLICY = value;
+      process.env.JANUS_POLICY = value;
       for (const input of [{ issueKey: 'SHIP-1' }, { projectKey: 'SHIP' }]) {
         const r = await evaluateReleaseGate(input, DEV);
         const label = `${value.slice(0, 20)} ${JSON.stringify(input)}`;
@@ -556,14 +578,14 @@ describe('a SHIPFENCE_POLICY variable that is not a JSON object', () => {
         assert.deepEqual(r.failedRules.map((f) => f.rule), ['CHANGE_FREEZE', 'RELEASE_SCOPE_COMPLETE'], label);
         assert.deepEqual([ruleOf(r, 'CHANGE_FREEZE').code, ruleOf(r, 'RELEASE_SCOPE_COMPLETE').code], ['POLICY_INVALID', 'POLICY_INVALID'], label);
         assert.equal(variableWarning(r).length, 1, label);
-        assert.match(variableWarning(r)[0].message, /^The SHIPFENCE_POLICY variable could not be read: it is not a JSON object\./, label);
+        assert.match(variableWarning(r)[0].message, /^The JANUS_POLICY variable could not be read: it is not a JSON object\./, label);
         assert.ok(!JSON.stringify(r).includes('Holiday freeze'), label); // the unreadable text is never echoed
       }
     }
   });
 
   test('the keys that already had strict defaults keep them', async () => {
-    process.env.SHIPFENCE_POLICY = '{"maxStaleDocDays": 400, "requireRollbackRunbook": false,';
+    process.env.JANUS_POLICY = '{"maxStaleDocDays": 400, "requireRollbackRunbook": false,';
     site.pages = [page('Payments rollback runbook', daysAgo(45))];
     const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
     assert.equal(ruleOf(r, 'RUNBOOK_FRESHNESS').code, 'STALE_RUNBOOK'); // the default 30 days, not the 400 in the broken text
@@ -572,7 +594,7 @@ describe('a SHIPFENCE_POLICY variable that is not a JSON object', () => {
   });
 
   test('it cannot be overridden, the validator refuses the transition, and a readable variable raises no warning', async () => {
-    process.env.SHIPFENCE_POLICY = '{not json';
+    process.env.JANUS_POLICY = '{not json';
     site.issues = [SECURITY_BUG];
     assert.equal((await invokePanel('evaluate')).data.canOverride, false);
     assert.equal((await invokePanel('override', OVERRIDE)).ok, false);
@@ -582,8 +604,8 @@ describe('a SHIPFENCE_POLICY variable that is not a JSON object', () => {
     assert.equal((await validateTransition({ issue: { id: '1', key: 'SHIP-1' } })).result, false);
     site.issues = [];
     for (const readable of ['{}', '{"maxStaleDocDays":14}', undefined]) {
-      if (readable === undefined) delete process.env.SHIPFENCE_POLICY;
-      else process.env.SHIPFENCE_POLICY = readable;
+      if (readable === undefined) delete process.env.JANUS_POLICY;
+      else process.env.JANUS_POLICY = readable;
       const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
       assert.equal(r.verdict, 'PASS', String(readable));
       assert.deepEqual(r.warnings, [], String(readable));
@@ -591,7 +613,7 @@ describe('a SHIPFENCE_POLICY variable that is not a JSON object', () => {
   });
 
   test('Save policy repairs the limit and not the windows; the explicit clear unblocks them; the warning stays until the variable is fixed', async () => {
-    process.env.SHIPFENCE_POLICY = '{not json';
+    process.env.JANUS_POLICY = '{not json';
     await savePolicy({}, { by: 'acc-admin' });
     const saved = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
     assert.equal(saved.verdict, 'BLOCK');
@@ -658,10 +680,10 @@ describe('a stored policy record that is not an object (damaged storage)', () =>
 
   test('a damaged record and an unreadable variable each get their own warning', async () => {
     store.set('policy:v1', 'garbage');
-    process.env.SHIPFENCE_POLICY = '{not json';
+    process.env.JANUS_POLICY = '{not json';
     const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
     assert.equal(storageWarning(r).length, 2);
-    assert.match(storageWarning(r)[0].message, /^The SHIPFENCE_POLICY variable could not be read/);
+    assert.match(storageWarning(r)[0].message, /^The JANUS_POLICY variable could not be read/);
     assert.match(storageWarning(r)[1].message, /^The stored policy could not be read/);
   });
 
@@ -899,7 +921,7 @@ describe('Jira panel resolver', () => {
     site.explode = 'ECONNRESET token=abc123';
     const res = await invokePanel('evaluate');
     assert.equal(res.ok, false);
-    assert.equal(res.error, 'ShipFence could not run the gate. Try again.');
+    assert.equal(res.error, 'Janus could not run the gate. Try again.');
   });
 });
 
@@ -922,7 +944,7 @@ describe('workflow validator against the site', () => {
     site.issues = [SECURITY_BUG];
     const r = await transition();
     assert.equal(r.result, false);
-    assert.match(r.errorMessage, /ShipFence: BLOCKED \(score 60\/100\)/);
+    assert.match(r.errorMessage, /Janus: BLOCKED \(score 60\/100\)/);
     assert.match(r.errorMessage, /SHIP-7/);
     assert.doesNotMatch(r.errorMessage, /SQL injection|refund/);
     readOnlyAsAppFor('SHIP-1');
@@ -1002,7 +1024,7 @@ describe('workflow validator against the site', () => {
     site.explode = 'network down: SECRET-HOST-DETAIL';
     const r = await transition();
     assert.equal(r.result, false);
-    assert.equal(r.errorMessage, 'ShipFence could not run the release gate, so the transition is refused. Try again, or ask a Jira admin to check the app.');
+    assert.equal(r.errorMessage, 'Janus could not run the release gate, so the transition is refused. Try again, or ask a Jira admin to check the app.');
   });
 });
 
@@ -1184,12 +1206,12 @@ describe('an invalid stored value for a new policy key fails closed', () => {
     ['maxUnfinishedIssues', -1, 'RELEASE_SCOPE_COMPLETE'],
   ];
 
-  test('from the SHIPFENCE_POLICY variable or from storage: BLOCK with POLICY_INVALID, for issue and project gates', async () => {
+  test('from the JANUS_POLICY variable or from storage: BLOCK with POLICY_INVALID, for issue and project gates', async () => {
     for (const [key, value, rule] of BAD) {
       for (const where of ['variable', 'storage']) {
         store.clear();
-        delete process.env.SHIPFENCE_POLICY;
-        if (where === 'variable') process.env.SHIPFENCE_POLICY = JSON.stringify({ [key]: value });
+        delete process.env.JANUS_POLICY;
+        if (where === 'variable') process.env.JANUS_POLICY = JSON.stringify({ [key]: value });
         else store.set('policy:v1', { [key]: value });
         for (const input of [{ issueKey: 'SHIP-1' }, { projectKey: 'SHIP' }]) {
           const r = await evaluateReleaseGate(input, DEV);
@@ -1204,7 +1226,7 @@ describe('an invalid stored value for a new policy key fails closed', () => {
   });
 
   test('it cannot be overridden from the panel or through MCP, and nothing is stored or posted', async () => {
-    process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none' });
+    process.env.JANUS_POLICY = JSON.stringify({ freezeWindows: 'none' });
     const panelGate = await invokePanel('evaluate');
     assert.equal(panelGate.data.verdict, 'BLOCK');
     assert.equal(panelGate.data.canOverride, false);
@@ -1221,7 +1243,7 @@ describe('an invalid stored value for a new policy key fails closed', () => {
     site.issues = [SECURITY_BUG];
     assert.equal((await invokePanel('override', OVERRIDE)).ok, true);
     assert.equal((await invokePanel('evaluate')).data.verdictLabel, 'PASS (OVERRIDDEN)');
-    process.env.SHIPFENCE_POLICY = JSON.stringify({ maxUnfinishedIssues: 'many' });
+    process.env.JANUS_POLICY = JSON.stringify({ maxUnfinishedIssues: 'many' });
     const r = await invokePanel('evaluate');
     assert.equal(r.data.verdict, 'BLOCK');
     assert.equal(r.data.override, null);
@@ -1236,7 +1258,7 @@ describe('an invalid stored value for a new policy key fails closed', () => {
   });
 
   test('get-policy-rules reports the keys that block, and engine version 2', async () => {
-    process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none', maxStaleDocDays: 0 });
+    process.env.JANUS_POLICY = JSON.stringify({ freezeWindows: 'none', maxStaleDocDays: 0 });
     const out = await getPolicyRules();
     assert.deepEqual(out.invalidStoredKeys.sort(), ['freezeWindows', 'maxStaleDocDays']);
     assert.deepEqual(out.blockingStoredKeys, ['freezeWindows']);
@@ -1316,7 +1338,7 @@ describe('recordOverride follows canOverride: no override is stored for a gate t
     test(`${name}: both at once names both reasons; an invalid freeze list with an active blocker is refused the same way`, async () => {
       site.issues = [SECURITY_BUG];
       site.confluenceDown = true;
-      process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none' });
+      process.env.JANUS_POLICY = JSON.stringify({ freezeWindows: 'none' });
       const [refused, message] = read(await record());
       assert.equal(refused, true);
       assert.match(message, /a stored policy value is not valid.*; a source could not be read/);
@@ -1654,7 +1676,7 @@ describe('a verdict is the same with history failing', () => {
     'stale runbook': () => { site.pages = [page('Payments rollback runbook', daysAgo(45))]; },
     'incident and blocker': () => { site.issues = [SECURITY_BUG]; site.incidents = [issue('OPS-3', { priority: { name: 'Highest' }, labels: ['service:payments'] })]; },
     'jira unreadable': () => { site.jiraDown = true; },
-    'invalid stored policy': () => { process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none' }); },
+    'invalid stored policy': () => { process.env.JANUS_POLICY = JSON.stringify({ freezeWindows: 'none' }); },
   };
   const NOW = new Date('2026-12-10T12:00:00.000Z');
 
@@ -1863,7 +1885,7 @@ describe('panel history resolver', () => {
     site.hiddenFromViewer = ['SHIP-1'];
     historyFaults.read = true; // a storage read would throw: the refusal must come first
     const res = await invokePanel('history');
-    assert.deepEqual(res, { ok: false, code: 'FORBIDDEN', error: 'ShipFence shows gate history to people who can see this issue.' });
+    assert.deepEqual(res, { ok: false, code: 'FORBIDDEN', error: 'Janus shows gate history to people who can see this issue.' });
     assert.deepEqual(calls.map((c) => [c.as, c.path]), [['user', '/rest/api/3/issue/bulkfetch']]);
     assert.deepEqual(JSON.parse(calls[0].init.body).issueIdsOrKeys, ['SHIP-1']);
   });
@@ -1970,9 +1992,9 @@ describe('what the panel needs from a result', () => {
 describe('a blocked-by-policy verdict still hashes, records and reproduces', () => {
   const policyWarnings = (r) => r.warnings.filter((w) => w.rule === 'POLICY_CONFIG');
   const CASES = {
-    'the SHIPFENCE_POLICY variable is not a JSON object': () => { process.env.SHIPFENCE_POLICY = '{not json'; },
+    'the JANUS_POLICY variable is not a JSON object': () => { process.env.JANUS_POLICY = '{not json'; },
     'the stored policy record is damaged': () => { store.set('policy:v1', 'garbage'); },
-    'both': () => { process.env.SHIPFENCE_POLICY = '[1, 2]'; store.set('policy:v1', 42); },
+    'both': () => { process.env.JANUS_POLICY = '[1, 2]'; store.set('policy:v1', 42); },
     'a stored value is not valid': () => { store.set('policy:v1', { freezeWindows: 'none', maxUnfinishedIssues: 'many' }); },
   };
 
@@ -2009,7 +2031,7 @@ describe('a blocked-by-policy verdict still hashes, records and reproduces', () 
       const refused = await quietly(() => invokePanel('override', OVERRIDE));
       assert.equal(refused.ok, false);
       assert.equal(refused.code, 'INVALID_OVERRIDE');
-      assert.match(refused.error, /a stored policy value is not valid, and a Jira admin must correct it on the ShipFence policy page first/);
+      assert.match(refused.error, /a stored policy value is not valid, and a Jira admin must correct it on the Janus policy page first/);
       assert.equal(site.comments.length, 0);
       assert.equal(runsStored()[0].pinned, false);
     });
@@ -2118,7 +2140,7 @@ describe('an override the engine refuses, as the panel sees it', () => {
 // ---------------------------------------------------------------------------
 describe('history is kept only for targets that exist', () => {
   const NOTE = 'No receipt for this run. Receipts are kept for an issue, for a whole project, and for a release whose exact name exists in the project, when no service name is given.';
-  const UNCONFIRMED = 'No receipt for this run. ShipFence could not confirm that the release exists in the project.';
+  const UNCONFIRMED = 'No receipt for this run. Janus could not confirm that the release exists in the project.';
   const historyKeys = () => [...store.keys()].filter((k) => k.startsWith('gate-'));
   const versionCalls = () => calls.filter((c) => /\/project\/[^/]+\/versions$/.test(c.path));
 

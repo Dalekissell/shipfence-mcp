@@ -2,7 +2,7 @@
 //
 // UI Kit itself needs the Forge bridge, so each of its components is replaced by a plain host
 // element with the same name, and the screen's own code runs for real. `invoke` is whatever
-// the test puts in `globalThis.__shipfenceInvoke`. This proves a screen's logic and wiring.
+// the test puts in `globalThis.__janusInvoke`. This proves a screen's logic and wiring.
 // It cannot prove how Jira draws a component.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
@@ -23,7 +23,7 @@ const url = (path) => pathToFileURL(path).href;
 const src = (path) => new URL(`../../src/${path}`, import.meta.url);
 export const srcUrl = (path) => url(src(path).pathname);
 export const readSrc = (path) => readFileSync(src(path), 'utf8');
-const dir = mkdtempSync(join(tmpdir(), 'shipfence-ui-'));
+const dir = mkdtempSync(join(tmpdir(), 'janus-ui-'));
 export const cleanup = () => rmSync(dir, { recursive: true, force: true });
 export const reactUrl = url(require.resolve('react'));
 
@@ -64,7 +64,7 @@ export const DynamicTable = ({ caption, head, rows = [], emptyView, isLoading })
     React.createElement('TableHead', null, head.cells.map((c) => React.createElement('HeadCell', { key: c.key }, c.content))),
     rows.length === 0 ? emptyView : rows.map((r) => React.createElement('Row', { key: r.key, rowKey: r.key, isHighlighted: r.isHighlighted }, r.cells.map((c) => React.createElement('Cell', { key: c.key, cellKey: c.key }, c.content)))));
 export const EmptyState = ({ header, headingLevel, description, primaryAction }) => React.createElement('EmptyState', { header, headingLevel }, description, primaryAction);
-const ForgeReconciler = { render: (element) => { globalThis.__shipfenceRoot = element; } };
+const ForgeReconciler = { render: (element) => { globalThis.__janusRoot = element; } };
 export default ForgeReconciler;
 `,
     { react: reactUrl },
@@ -74,8 +74,8 @@ export default ForgeReconciler;
 export const buildBridge = () =>
   build(
     'bridge.mjs',
-    `export const invoke = (name, payload) => globalThis.__shipfenceInvoke(name, payload);
-export const showFlag = (options) => globalThis.__shipfenceFlag(options);
+    `export const invoke = (name, payload) => globalThis.__janusInvoke(name, payload);
+export const showFlag = (options) => globalThis.__janusFlag(options);
 `,
     {},
   );
@@ -123,15 +123,15 @@ export async function unmountAll() {
  */
 export async function mountEntry(entryUrl, replies) {
   const calls = [];
-  globalThis.__shipfenceInvoke = async (name, payload) => {
+  globalThis.__janusInvoke = async (name, payload) => {
     calls.push([name, payload]);
     const reply = replies[name];
     if (reply instanceof Error) throw reply;
     return typeof reply === 'function' ? reply(payload) : reply;
   };
-  globalThis.__shipfenceFlag = () => {};
+  globalThis.__janusFlag = () => {};
   await import(`${entryUrl}?${Math.random()}`);
-  const r = await mountElement(globalThis.__shipfenceRoot);
+  const r = await mountElement(globalThis.__janusRoot);
   await settle();
   return { r, calls };
 }

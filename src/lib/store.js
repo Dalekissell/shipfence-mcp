@@ -17,7 +17,7 @@ const MAX_PAGES = 10;
 // compares override.target exactly, so a key collision can never apply the wrong override.
 export const keyPart = (s) => String(s).toUpperCase().replace(/[^A-Z0-9:._-]/g, '-');
 
-// Policy layers, lowest to highest: built-in defaults, the SHIPFENCE_POLICY Forge
+// Policy layers, lowest to highest: built-in defaults, the JANUS_POLICY Forge
 // variable (JSON, set with `forge variables set`), then the policy saved in app storage.
 //
 // A layer that is there but cannot be read cannot simply be ignored: a freeze window or a
@@ -27,13 +27,13 @@ export const keyPart = (s) => String(s).toUpperCase().replace(/[^A-Z0-9:._-]/g, 
 // valid, so their rules block with POLICY_INVALID until it is repaired. Every other key
 // falls back to its default, which is the strict value. No variable, or nothing stored, is
 // not an unreadable layer: the layer is empty.
-const UNREADABLE_VARIABLE = 'unreadable SHIPFENCE_POLICY variable';
+const UNREADABLE_VARIABLE = 'unreadable JANUS_POLICY variable';
 const UNREADABLE_STORAGE = 'unreadable stored policy';
 const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const unreadableLayer = (marker) => Object.fromEntries(FAIL_CLOSED_KEYS.map((key) => [key, marker]));
 
 function envState() {
-  const raw = process.env.SHIPFENCE_POLICY;
+  const raw = process.env.JANUS_POLICY;
   if (!raw) return { layer: {}, unreadable: false };
   try {
     const parsed = JSON.parse(raw);
@@ -59,7 +59,7 @@ export async function loadPolicyLayers() {
   const env = envState();
   const stored = storedState(await kvs.get(POLICY_KEY));
   // The values themselves are never logged.
-  if (env.unreadable) console.warn('SHIPFENCE_POLICY is not a JSON object; change freezes and the release limit block until it is corrected');
+  if (env.unreadable) console.warn('JANUS_POLICY is not a JSON object; change freezes and the release limit block until it is corrected');
   if (stored.unreadable) console.warn('the stored policy is not an object; change freezes and the release limit block until it is repaired');
   return {
     raw: { ...env.layer, ...stored.layer },
@@ -196,7 +196,7 @@ export async function saveFreezeWindows(operation, { by, now = new Date() } = {}
 }
 
 /**
- * Remove the stored policy: back to the SHIPFENCE_POLICY variable and the built-in defaults.
+ * Remove the stored policy: back to the JANUS_POLICY variable and the built-in defaults.
  * This is the one action that clears every stored freeze window.
  */
 export async function resetPolicy({ by, now = new Date() } = {}) {

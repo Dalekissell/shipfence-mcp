@@ -26,7 +26,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 const url = (path) => pathToFileURL(path).href;
 const src = (path) => new URL(`../src/${path}`, import.meta.url);
-const dir = mkdtempSync(join(tmpdir(), 'shipfence-render-'));
+const dir = mkdtempSync(join(tmpdir(), 'janus-render-'));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
 function build(name, source, imports) {
@@ -54,15 +54,15 @@ export const DynamicTable = ({ caption, head, rows, emptyView }) =>
   React.createElement('DynamicTable', { caption },
     React.createElement('TableHead', null, head.cells.map((c) => React.createElement('HeadCell', { key: c.key }, c.content))),
     rows.length === 0 ? emptyView : rows.map((r) => React.createElement('Row', { key: r.key }, r.cells.map((c) => React.createElement('Cell', { key: c.key }, c.content)))));
-const ForgeReconciler = { render: (element) => { globalThis.__shipfenceRoot = element; } };
+const ForgeReconciler = { render: (element) => { globalThis.__janusRoot = element; } };
 export default ForgeReconciler;
 `,
   { react: reactUrl },
 );
 const bridge = build(
   'bridge.mjs',
-  `export const invoke = (name, payload) => globalThis.__shipfenceInvoke(name, payload);
-export const showFlag = (options) => globalThis.__shipfenceFlag(options);
+  `export const invoke = (name, payload) => globalThis.__janusInvoke(name, payload);
+export const showFlag = (options) => globalThis.__janusFlag(options);
 `,
   {},
 );
@@ -151,23 +151,23 @@ describe('states', () => {
   });
 
   test('the gate could not run: shown as BLOCKED with the reason, re-run is the primary action, nothing else', async () => {
-    const r = await render({ gate: null, error: 'ShipFence could not reach the app. Try again.', errorCode: 'ERROR', history: LOADING, onRun: () => {} });
+    const r = await render({ gate: null, error: 'Janus could not reach the app. Try again.', errorCode: 'ERROR', history: LOADING, onRun: () => {} });
     assert.deepEqual(headings(r, 'h2'), ['BLOCKED']);
-    assert.match(text(r), /The gate could not run ShipFence could not reach the app\. Try again\./);
+    assert.match(text(r), /The gate could not run Janus could not reach the app\. Try again\./);
     assert.equal(all(r, 'Tabs').length, 0);
     assert.equal(button(r, 'Re-run gate')[0].props.appearance, 'primary');
     assert.doesNotMatch(text(r), /CLEAR TO SHIP|Verdict receipt/);
   });
 
   test('an error wins over a verdict that is still in memory: no answer is never shown as a pass', async () => {
-    const r = await render({ gate: gate(), error: 'ShipFence could not run the gate. Try again.', history: LOADING });
+    const r = await render({ gate: gate(), error: 'Janus could not run the gate. Try again.', history: LOADING });
     assert.deepEqual(headings(r, 'h2'), ['BLOCKED']);
     assert.doesNotMatch(text(r), /CLEAR TO SHIP/);
   });
 
   test('no permission: a notice, and no verdict at all', async () => {
     const r = await render({ gate: null, error: 'You do not have permission.', errorCode: 'FORBIDDEN', history: LOADING, onRun: () => {} });
-    assert.match(text(r), /You cannot see this gate ShipFence shows the gate to people who can browse this issue's project\./);
+    assert.match(text(r), /You cannot see this gate Janus shows the gate to people who can browse this issue's project\./);
     assert.equal(all(r, 'Heading').length, 0);
     assert.equal(all(r, 'LoadingButton').length, 0);
   });
@@ -229,7 +229,7 @@ describe('the verdict slab', () => {
     assert.deepEqual(all(r, 'SectionMessage').map((m) => [m.props.appearance, m.props.title]), [['information', 'Scope note'], ['warning', 'Policy has invalid values'], ['information', undefined]]);
     assert.match(text(r), /was ignored/);
     // The setting is named as the policy page names it, not by its key.
-    assert.match(text(r), /defaults used\): "Open blockers allowed"\. An admin can fix this on the ShipFence policy page\./);
+    assert.match(text(r), /defaults used\): "Open blockers allowed"\. An admin can fix this on the Janus policy page\./);
     assert.doesNotMatch(text(r), /maxOpenBlockers/);
     assert.match(text(r), /Some evidence is in issues you cannot open\. Those show the issue key only\./);
     assert.match(text(r), /No failures, no warnings/); // notices are not counted as warnings
@@ -248,8 +248,8 @@ describe('rule cards', () => {
       ['Pass', 'success', false],
       ['Not checked', 'default', false],
     ]);
-    assert.match(text(r), /ShipFence could not read incidents, so it cannot say this check passes\. No override can cover this\. Ask a Jira admin to run the setup check on the ShipFence policy page\. It shows whether ShipFence can read incidents\. Error: Jira search returned HTTP 500/);
-    assert.match(text(r), /Could not verify incidents\. The release is blocked until ShipFence can read it\./); // the slab's top reason
+    assert.match(text(r), /Janus could not read incidents, so it cannot say this check passes\. No override can cover this\. Ask a Jira admin to run the setup check on the Janus policy page\. It shows whether Janus can read incidents\. Error: Jira search returned HTTP 500/);
+    assert.match(text(r), /Could not verify incidents\. The release is blocked until Janus can read it\./); // the slab's top reason
     const cards = all(r, 'Box').filter((b) => b.props.xcss?.borderStyle === 'solid');
     assert.deepEqual(cards.map((c) => c.props.backgroundColor), ['color.background.neutral', 'color.background.danger', 'color.background.warning', undefined, undefined]);
     assert.equal(cards[0].props.xcss.borderInlineStartColor, 'color.border.danger');
@@ -520,7 +520,7 @@ describe('history tab', () => {
     assert.match(textOfInstance(panel(failed)), /History could not be loaded\. The verdict above is current\./);
     assert.deepEqual(headings(failed, 'h2'), ['CLEAR TO SHIP']);
     const refused = await render({ gate: gate(), history: { status: 'forbidden', data: null } });
-    assert.match(textOfInstance(panel(refused)), /You cannot see this history ShipFence shows gate history to people who can see this issue\./);
+    assert.match(textOfInstance(panel(refused)), /You cannot see this history Janus shows gate history to people who can see this issue\./);
   });
 
   test('empty and first-state words', async () => {
@@ -564,15 +564,15 @@ describe('the panel itself', () => {
   const mount = async () => {
     calls = [];
     flags = [];
-    globalThis.__shipfenceInvoke = async (name, payload) => {
+    globalThis.__janusInvoke = async (name, payload) => {
       calls.push([name, payload]);
       const reply = replies[name];
       if (reply instanceof Error) throw reply;
       return typeof reply === 'function' ? reply(payload) : reply;
     };
-    globalThis.__shipfenceFlag = (options) => flags.push(options);
+    globalThis.__janusFlag = (options) => flags.push(options);
     await import(`${entryUrl}?${Math.random()}`);
-    const r = await mountElement(globalThis.__shipfenceRoot);
+    const r = await mountElement(globalThis.__janusRoot);
     await settle();
     return r;
   };
@@ -589,11 +589,11 @@ describe('the panel itself', () => {
   test('a failed re-run clears the old verdict: BLOCKED with the reason, not the stale CLEAR TO SHIP', async () => {
     replies = { evaluate: { ok: true, data: gate() }, history };
     const r = await mount();
-    replies.evaluate = { ok: false, code: 'ERROR', error: 'ShipFence could not run the gate. Try again.' };
+    replies.evaluate = { ok: false, code: 'ERROR', error: 'Janus could not run the gate. Try again.' };
     await click(button(r, 'Re-run gate')[0]);
     await settle();
     assert.deepEqual(headings(r, 'h2'), ['BLOCKED']);
-    assert.match(text(r), /The gate could not run ShipFence could not run the gate\. Try again\./);
+    assert.match(text(r), /The gate could not run Janus could not run the gate\. Try again\./);
     assert.doesNotMatch(text(r), /CLEAR TO SHIP/);
   });
 
@@ -666,7 +666,7 @@ describe('the panel itself', () => {
     replies = { evaluate: new Error('network: token=abc'), history };
     const r = await mount();
     assert.deepEqual(headings(r, 'h2'), ['BLOCKED']);
-    assert.match(text(r), /ShipFence could not reach the app\. Try again\./);
+    assert.match(text(r), /Janus could not reach the app\. Try again\./);
     assert.doesNotMatch(text(r), /token/);
     assert.deepEqual(calls.map((c) => c[0]), ['evaluate']); // no history without a verdict
   });
@@ -711,7 +711,7 @@ describe('the panel itself', () => {
   test('a flag that cannot be shown does not break recording', async () => {
     replies = { evaluate: { ok: true, data: gate({ issues: [blocker(7)] }) }, history, override: { ok: true, data: { id: 'o-1', expiresAt: at(240) } } };
     const r = await mount();
-    globalThis.__shipfenceFlag = () => {
+    globalThis.__janusFlag = () => {
       throw new Error('flags are not available here');
     };
     await click(button(r, 'Record override')[0]);

@@ -195,7 +195,7 @@ beforeEach(() => {
   maxInFlight = 0;
   versionsInFlight = 0;
   maxVersionsInFlight = 0;
-  delete process.env.SHIPFENCE_POLICY;
+  delete process.env.JANUS_POLICY;
   site = {
     canBrowse: true,
     versions: [
@@ -444,7 +444,7 @@ describe('what the board page shows', () => {
   });
 
   test('under a blocked row: where to record an override, only when the engine says these failures can be covered', () => {
-    assert.equal(BOARD_OVERRIDE_NOTE, 'To record an override, open the release issue and use the ShipFence panel.');
+    assert.equal(BOARD_OVERRIDE_NOTE, 'To record an override, open the release issue and use the Janus panel.');
     assert.equal(boardOverrideNote(boardGate(BLOCKED)), BOARD_OVERRIDE_NOTE);
     assert.equal(boardOverrideNote(boardGate(WARNED)), null);
     assert.equal(boardOverrideNote(boardGate(result())), null);
@@ -1017,7 +1017,7 @@ describe('runGatesForReleases', () => {
   });
 
   test('a policy layer that cannot be read is said on every row', async () => {
-    process.env.SHIPFENCE_POLICY = 'not json';
+    process.env.JANUS_POLICY = 'not json';
     const res = boardResponse(await run());
     for (const r of res.rows) {
       assert.equal(r.gate.verdict, 'BLOCK');
@@ -1067,7 +1067,7 @@ describe('board resolver: listGates', () => {
   test('no project in the context: an error, and nothing is read', async () => {
     for (const context of [{}, { extension: {} }, { extension: { project: {} } }, { extension: { project: { key: 'ship' } } }, { extension: { project: { key: 'SHIP-1' } } }, { extension: { project: { key: 'SHIP" OR 1=1' } } }, null]) {
       const res = await invoke({ projectKey: 'SHIP' }, context);
-      assert.deepEqual(res, { ok: false, code: 'NO_PROJECT', error: 'ShipFence could not identify the project from this page.' });
+      assert.deepEqual(res, { ok: false, code: 'NO_PROJECT', error: 'Janus could not identify the project from this page.' });
     }
     assert.equal(calls.length, 0);
   });
@@ -1131,7 +1131,7 @@ describe('board resolver: listGates', () => {
   test('a failed version read is its own error, with no rows', async () => {
     site.versionsStatus = 500;
     const res = await invoke();
-    assert.deepEqual(res, { ok: false, code: 'VERSIONS_UNAVAILABLE', error: "ShipFence could not read this project's versions. Try again. If it keeps failing, ask a Jira admin to run the setup check on the ShipFence policy page." });
+    assert.deepEqual(res, { ok: false, code: 'VERSIONS_UNAVAILABLE', error: "Janus could not read this project's versions. Try again. If it keeps failing, ask a Jira admin to run the setup check on the Janus policy page." });
     assert.ok(!JSON.stringify(res).includes('versions body'));
   });
 
@@ -1150,7 +1150,7 @@ describe('board resolver: listGates', () => {
       await tick(BOARD_BUDGET_MS - 1);
       assert.equal(answer, null, 'still inside the budget');
       await tick(1);
-      assert.deepEqual(answer, { ok: false, code: 'BOARD_TIMEOUT', error: 'ShipFence could not load the release gates in time. Try again.' });
+      assert.deepEqual(answer, { ok: false, code: 'BOARD_TIMEOUT', error: 'Janus could not load the release gates in time. Try again.' });
       assert.deepEqual(calls.map((c) => c.as), ['user']);
     });
 
@@ -1186,7 +1186,7 @@ describe('board resolver: listGates', () => {
     };
     try {
       const res = await invoke();
-      assert.deepEqual(res, { ok: false, code: 'ERROR', error: 'ShipFence could not load the release gates. Try again.' });
+      assert.deepEqual(res, { ok: false, code: 'ERROR', error: 'Janus could not load the release gates. Try again.' });
     } finally {
       store.get = original;
     }

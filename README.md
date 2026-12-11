@@ -1,8 +1,15 @@
-# ShipFence MCP
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/janus-lockup-dark.svg">
+  <img src="docs/brand/janus-lockup.svg" alt="Janus" width="360">
+</picture>
 
-ShipFence MCP is an Atlassian Forge app for Jira, Jira Service Management and Confluence. It decides whether a release is ready to ship. It returns PASS, WARN or BLOCK with a score, the failing rules and links to the evidence.
+Two faces. One verdict.
 
-For one Jira issue or project, ShipFence reads three things: open blocker issues, active incidents for the service, and the rollback runbook in Confluence. It also checks the site's change freeze windows and, when a limit is set, unfinished work in the release. It shows the verdict in a Jira issue panel, with one line saying what was checked, and can refuse a Jira workflow transition while a release is blocked. A verdict for an issue, a whole project or an existing release carries a receipt, and the panel shows when the verdict last changed and why. It also exposes the same check as a Rovo MCP server, so Claude Code and other MCP clients can ask for a verdict before they open a pull request, merge, or deploy. The same check is available as a Rovo agent in Rovo chat.
+People working in Jira and AI agents that ask through MCP get the same verdict from the same fixed rules.
+
+Janus is an Atlassian Forge app for Jira, Jira Service Management and Confluence. It decides whether a release is ready to ship. It returns PASS, WARN or BLOCK with a score, the failing rules and links to the evidence.
+
+For one Jira issue or project, Janus reads three things: open blocker issues, active incidents for the service, and the rollback runbook in Confluence. It also checks the site's change freeze windows and, when a limit is set, unfinished work in the release. It shows the verdict in a Jira issue panel, with one line saying what was checked, and can refuse a Jira workflow transition while a release is blocked. A verdict for an issue, a whole project or an existing release carries a receipt, and the panel shows when the verdict last changed and why. It also exposes the same check as a Rovo MCP server, so Claude Code and other MCP clients can ask for a verdict before they open a pull request, merge, or deploy. The same check is available as a Rovo agent in Rovo chat.
 
 Entered in Atlassian Codegeist 2026, category Apps for Software Teams, with the bonus for Best App with Atlassian MCP.
 
@@ -28,14 +35,14 @@ The rules always run in this order, and the result lists them in this order.
 What the rules read:
 
 - **Blockers.** Open issues (status category not Done) whose priority is in `blockerPriorities` (default Highest, Blocker), or that carry a label in `blockerLabels` (default `security-critical`). The search covers the project. With a release tag, only issues with that fix version count. With an issue key, issues linked to it also count, whatever their project or fix version.
-- **Incidents.** Open issues whose issue type is named in `incidentIssueTypes` (default `Incident` and `[System] Incident`, the Jira Service Management names) and whose labels or components match the service name, or `service:<name>`. The Jira Service Management "Affected services" field is not read. If no such issue type exists on the site, the gate cannot tell a site without incidents from a misspelt type name, so the rule never passes silently. It returns WARN with code `NO_INCIDENT_TYPE`. If `incidentProjectKeys` is set, it is treated as an unreadable source and fails closed. On a site that has no incident issue type, an admin turns the incident check off on the ShipFence policy page (`checkIncidents`). The rule then passes with code `INCIDENT_CHECK_OFF` and says it was not checked. Severity comes from labels p1 to p4, sev1 to sev4, sev-1 or severity-1 (case-insensitive). Without such a label, priority sets it: Highest, Blocker and Critical are P1, High is P2, Medium is P3, Low and Lowest are P4.
+- **Incidents.** Open issues whose issue type is named in `incidentIssueTypes` (default `Incident` and `[System] Incident`, the Jira Service Management names) and whose labels or components match the service name, or `service:<name>`. The Jira Service Management "Affected services" field is not read. If no such issue type exists on the site, the gate cannot tell a site without incidents from a misspelt type name, so the rule never passes silently. It returns WARN with code `NO_INCIDENT_TYPE`. If `incidentProjectKeys` is set, it is treated as an unreadable source and fails closed. On a site that has no incident issue type, an admin turns the incident check off on the Janus policy page (`checkIncidents`). The rule then passes with code `INCIDENT_CHECK_OFF` and says it was not checked. Severity comes from labels p1 to p4, sev1 to sev4, sev-1 or severity-1 (case-insensitive). Without such a label, priority sets it: Highest, Blocker and Critical are P1, High is P2, Medium is P3, Low and Lowest are P4.
 - **Runbooks.** Confluence pages with the label `runbook` or `rollback`, or a title containing "runbook" or "rollback", that match the service name. The freshest page counts.
 - **Change freezes.** The windows in `freezeWindows`. Each has a name, a start and an end. All times are UTC. A window is active from its start up to, but not including, its end. While one is active, every gate on the site returns BLOCK with code `FREEZE_ACTIVE` and names the window and its end time. With no active window the rule passes, and its message names the next window if one starts within 7 days. Windows apply to the whole site and do not repeat.
 - **Release scope.** Only when the gate has a release and `maxUnfinishedIssues` is set. It counts open issues that carry the release's fix version. Issues that are in scope only because they are linked to the gated issue do not count. The gated issue itself is not counted, so a limit of 0 means every other issue in the release is finished. Over the limit is BLOCK with code `UNFINISHED_WORK`. With no limit set, or no release in scope, the rule passes with code `RELEASE_SCOPE_NOT_CHECKED` and says it was not checked. It uses the issues the blocker search already returned, so it adds no Jira call. A fix version counts only when its whole name matches the release, ignoring case: `v1` does not count `v1.1`. If the gated issue's fix version name has characters the gate will not put in a query, such as `2.0 (hotfix)`, the search is not narrowed by it, and the rule still counts against that name, compared in code. If nothing usable is left of the name and a limit is set, the rule returns "Could not verify", like an unreadable source.
 
 Fail closed: if Jira, the incident search or Confluence cannot be read, that rule returns BLOCK with the message "Could not verify". If `failClosed` is false, the rule returns WARN instead. Each Jira search reads every match, up to 1,000 issues. A search with more than 1,000 matches counts as unreadable, because a partial read could hide a blocker. So does a reply in which an issue comes without its key or its fields. Set a release tag, or `incidentProjectKeys`, to narrow it.
 
-An invalid stored value for `freezeWindows` or `maxUnfinishedIssues` also fails closed. For every other setting the default is the strict value, so an invalid value falls back to it. For these two the default is "off", so falling back would switch a rule off without notice. Instead that rule returns BLOCK with code `POLICY_INVALID`, whatever `failClosed` says, until the value is repaired. For `maxUnfinishedIssues`, a Jira admin saves a valid value on the policy page. For `freezeWindows`, a Jira admin clears them on the Change freezes tab or resets to defaults; saving the Policy tab does not change them. If the invalid value comes from the `SHIPFENCE_POLICY` variable, correct the variable. Saving on the policy page is strict, so this can only come from the `SHIPFENCE_POLICY` variable or damaged storage. A `SHIPFENCE_POLICY` variable that is not a JSON object counts as an invalid value for both settings, unless a saved policy sets them. So does a stored policy record that is not an object, which means damaged storage. Nothing stored at all is not damage: the defaults apply.
+An invalid stored value for `freezeWindows` or `maxUnfinishedIssues` also fails closed. For every other setting the default is the strict value, so an invalid value falls back to it. For these two the default is "off", so falling back would switch a rule off without notice. Instead that rule returns BLOCK with code `POLICY_INVALID`, whatever `failClosed` says, until the value is repaired. For `maxUnfinishedIssues`, a Jira admin saves a valid value on the policy page. For `freezeWindows`, a Jira admin clears them on the Change freezes tab or resets to defaults; saving the Policy tab does not change them. If the invalid value comes from the `JANUS_POLICY` variable, correct the variable. Saving on the policy page is strict, so this can only come from the `JANUS_POLICY` variable or damaged storage. A `JANUS_POLICY` variable that is not a JSON object counts as an invalid value for both settings, unless a saved policy sets them. So does a stored policy record that is not an object, which means damaged storage. Nothing stored at all is not damage: the defaults apply.
 
 **Scope.** For an issue, the release tag is its first fix version. The service is its first `service:<name>` label, or else its first component. The issue's own values are always used. A caller-supplied `releaseTag` or `serviceName` is ignored for an issue. If it differs from the issue's value, the result carries a `SCOPE` warning. An issue with no fix version is checked against all open issues in the project. So is an issue whose fix version name the gate will not put in a query: the result carries a `SCOPE` warning, and the release scope rule still uses the name (see above). If the gated issue cannot be read, the gate is blocked. A caller-supplied `releaseTag` or `serviceName` applies to project-level gates only, where the caller gives a project key and no issue key. The scope that was checked is returned with every verdict.
 
@@ -59,7 +66,7 @@ The engine decides this in one place and returns it as `canOverride` on the resu
 
 The panel opens with the verdict: BLOCKED, WARN, CLEAR TO SHIP or CLEAR TO SHIP (OVERRIDDEN), the score with a bar, the count of failing rules and warnings, and the one reason that matters most. One line under it says what was checked. When every check that ran passed but some were not run, the line says "All checks that ran passed" and how many were not checked. On the panel a count reads "1 issue" or "3 issues", and a setting is named by its label on the policy page. The tools return the engine's own wording.
 
-- **Checks.** One card per rule, worst first. A rule whose source could not be read is drawn apart from a failure and labelled "Could not verify". It names the source, says no override can cover it, and says to ask a Jira admin to run the setup check on the ShipFence policy page, which shows whether ShipFence can read that source. A card lists up to three evidence links, with the rest behind "Show more".
+- **Checks.** One card per rule, worst first. A rule whose source could not be read is drawn apart from a failure and labelled "Could not verify". It names the source, says no override can cover it, and says to ask a Jira admin to run the setup check on the Janus policy page, which shows whether Janus can read that source. A card lists up to three evidence links, with the rest behind "Show more".
 - **History.** What changed since the state before, and the list of state changes. See [History](#history).
 - **Override.** While an override applies, a strip shows who approved it, the reason, when it ends and how much time is left. The time left is worded again once a minute. That is display only. The gate is evaluated when the panel opens and when someone clicks **Re-run gate**, with one exception: when an override's time runs out while the panel is open, the panel asks for the gate once more, so it does not go on saying the release is covered. It asks once for that override, and the engine decides what the panel shows next.
 - **Record override** opens a form: approver, how long it lasts, and a reason of 10 or more characters. The choices for how long never exceed `maxOverrideHours`. When the button is not offered on a blocked gate, a line says why.
@@ -77,7 +84,7 @@ Each Jira project has a **Release gates** page. It shows one gate for every unre
 - **Who can open it.** The project comes from the page the viewer is on, never from the browser. The viewer needs Browse Projects on that project, checked as the viewer before anything is read. Without it the page shows a notice and no rows. If Jira does not answer that check in time, the page shows an error and no rows.
 - **How much it reads.** The policy, the incidents and the runbook search are read once and shared by every row. Each version adds one issue search. Those run five at a time, beside one search of the whole project, so a slow project search holds no version up. The rows are then judged and recorded five at a time. At most 15 versions are checked: the first 15 by release date, then name. When a project has more, the page says how many were left out.
 - **When a read fails.** A release whose issues could not be read is shown as blocked with "Could not verify". So is one whose search does not agree with the project-wide search: an issue from another version in it, or an open issue of that version missing from it. A reply that is not in the expected form is a failed read too. A release is never left out and never shown as passing on a failed read. A row whose gate could not run at all is shown as blocked too. If the version list cannot be read, the page shows an error and no rows. Everything the board does shares one limit of 18 seconds: the permission check, the policy read, the searches and the history writes. Anything not read by then is treated as a failed read. If the permission check or the policy read is what ran out of time, the page shows an error and no rows.
-- **No override on a row.** An override is recorded on one issue, in the ShipFence panel on that issue. The detail of a blocked row says where to record one only when an override could cover those failures. When none can, because a source could not be read, a stored policy value is not valid or overrides are off, it gives that reason instead.
+- **No override on a row.** An override is recorded on one issue, in the Janus panel on that issue. The detail of a blocked row says where to record one only when an override could cover those failures. When none can, because a source could not be read, a stored policy value is not valid or overrides are off, it gives that reason instead.
 - **When an override ends.** If an override's time runs out while the board is open, the board is read again, once, so the row, the summary and the next release stop saying it is covered.
 - **Receipts.** A row is recorded like any other gate run: the project row as a project run, and a version row as a release run when its exact name is one Jira lists. **View checks** shows the receipt, the fingerprint of the stored gate record, as the issue panel's footer does. A release checked from the board and through the MCP tool is one stream of state changes with one receipt. The board passes on the version names it has just read, so recording asks Jira nothing more. A row that could not be recorded says so, and its verdict is not affected.
 
@@ -93,7 +100,7 @@ A recorded verdict has a receipt. It is the fingerprint of the stored gate recor
 
 - an issue. Its release and service come from the issue itself.
 - a whole project, when no service name is given.
-- a release, when no service name is given and the project has a fix version with exactly that name. ShipFence asks Jira for the project's versions as the app. If Jira cannot answer, the run is not recorded.
+- a release, when no service name is given and the project has a fix version with exactly that name. Janus asks Jira for the project's versions as the app. If Jira cannot answer, the run is not recorded.
 
 Every other run returns the same verdict with `receipt: null` and a warning that says which runs get receipts. A made-up release tag or service name writes nothing.
 
@@ -112,13 +119,13 @@ What it does not prove:
 
 An agent cannot make up a valid receipt. A receipt is only good if the matching record is in the app's storage, and only the engine writes there. This version records receipts and shows them. It does not yet have a tool that looks one up.
 
-`policyHash` is the fingerprint of the policy a verdict used. The **ShipFence policy** page shows the short form of the fingerprint of the policy in effect, so the two can be compared. When a stored value is not valid, both are the fingerprint of the policy with the default in that value's place. The rule for that value still blocks, and that is part of the receipt.
+`policyHash` is the fingerprint of the policy a verdict used. The **Janus policy** page shows the short form of the fingerprint of the policy in effect, so the two can be compared. When a stored value is not valid, both are the fingerprint of the policy with the default in that value's place. The rule for that value still blocks, and that is part of the receipt.
 
 If the history store cannot be read or written, or does not answer within 3 seconds, the verdict is returned as usual with `receipt: null` and the warning "This run was not recorded." A storage failure never changes a verdict, never holds one up for long, and never produces a receipt.
 
 ## History
 
-History is a log of state changes, not of runs. On each evaluation ShipFence compares the gate's state with the newest record for that issue or project. The state is the verdict, raw verdict, score, each rule's status, reason and evidence ids, the override and the policy. If the state is the same, nothing is written and the existing receipt is returned. If it differs, one record is written. Opening the panel many times costs one storage read each and no writes.
+History is a log of state changes, not of runs. On each evaluation Janus compares the gate's state with the newest record for that issue or project. The state is the verdict, raw verdict, score, each rule's status, reason and evidence ids, the override and the policy. If the state is the same, nothing is written and the existing receipt is returned. If it differs, one record is written. Opening the panel many times costs one storage read each and no writes.
 
 The History tab shows what changed between the two newest states: what was checked, the verdict, each rule's status, evidence added and cleared, the score, an override starting or ending, and a policy change. Under it is the list of state changes with the time, the verdict, the score, which surface saw the state first and the short receipt.
 
@@ -133,7 +140,7 @@ An issue has one history. Its release and service come from the issue, so if the
 
 ## Architecture
 
-- `manifest.yml`: the Jira issue panel (`shipfence-panel`), the Jira admin page (`shipfence-admin`), the Jira project page (`shipfence-board`), the workflow validator, the Rovo agent (`shipfence-agent`), the Rovo MCP server (`shipfence-mcp`) with its three tools, the seven function handlers, and the scopes.
+- `manifest.yml`: the Jira issue panel (`janus-panel`), the Jira admin page (`janus-admin`), the Jira project page (`janus-board`), the workflow validator, the Rovo agent (`janus-agent`), the Rovo MCP server (`janus-mcp`) with its three tools, the seven function handlers, and the scopes. It also declares the `assets/` folder as a static resource (`brand-assets`). The panel, the admin page, the project page and the Rovo agent take their icon, `assets/janus.svg`, from it.
 - `src/policy/`: pure logic, no Forge imports.
   - `engine.js`: the rules, score, verdict and override check. Engine version 2.
   - `defaults.js`: default policy, limits and the normaliser for stored policy.
@@ -158,10 +165,10 @@ An issue has one history. Its release and service come from the issue, so if the
 - `src/workflow/validator.js`: the Jira workflow validator. It refuses a transition while the gate is BLOCK.
 - `src/frontend/index.jsx`: the panel (UI Kit, native rendering). It calls the resolver and renders `GateDetail`.
 - `src/frontend/gate-detail.jsx`: `GateDetail`, the body of a gate screen: verdict, notices, override strip, rule cards, history, footer and the override form. It calls nothing itself.
-- `src/frontend/admin.jsx`: the ShipFence policy admin page with the setup check (UI Kit, native rendering).
+- `src/frontend/admin.jsx`: the Janus policy admin page with the setup check (UI Kit, native rendering).
 - `src/frontend/board.jsx`: the release board (UI Kit, native rendering). It reuses the verdict block and `GateDetail`.
-- `test/`: 925 tests covering the engine, inputs, the audit comment, redaction, the presets, the MCP actions and panel resolver against a fake Atlassian site, the policy admin page (`test/admin.test.js`), the workflow validator (`test/validator.test.js`), receipts (`test/receipt.test.js`), gate history (`test/history.test.js`), what the panel shows (`test/panel.test.js`), the panel rendered offline with stand-ins for the UI Kit components (`test/render.test.js`), the release board and its resolver (`test/board.test.js`), the setup check (`test/health.test.js` and `test/health-probe-throws.test.js`), and the board and the admin page's setup check rendered offline (`test/screens.test.js`). `test/fixtures/` holds the results engine version 1 gave, which version 2 must still give. The same situations are run with history working, switched off and failing, and must give the same verdict each time.
-- `scripts/lint-local.mjs`: offline lint and manifest check. `scripts/bundle-check.mjs`: offline build with the Forge CLI's bundler. `scripts/seed_demo.sh`: demo data.
+- `test/`: 951 tests covering the engine, inputs, the audit comment, redaction, the presets, the MCP actions and panel resolver against a fake Atlassian site, the policy admin page (`test/admin.test.js`), the workflow validator (`test/validator.test.js`), receipts (`test/receipt.test.js`), gate history (`test/history.test.js`), what the panel shows (`test/panel.test.js`), the panel rendered offline with stand-ins for the UI Kit components (`test/render.test.js`), the release board and its resolver (`test/board.test.js`), the setup check (`test/health.test.js` and `test/health-probe-throws.test.js`), the board and the admin page's setup check rendered offline (`test/screens.test.js`), and what the build script decides about resources and icons (`test/manifest-resources.test.js`). `test/fixtures/` holds the results engine version 1 gave, which version 2 must still give. The same situations are run with history working, switched off and failing, and must give the same verdict each time.
+- `scripts/lint-local.mjs`: offline lint and manifest check. `scripts/bundle-check.mjs`: offline build with the Forge CLI's bundler, and a check that every icon named in the manifest is a file in a declared resource. It fails if there is no screen to bundle. `scripts/manifest-resources.mjs`: the rules that check uses. `scripts/seed_demo.sh`: demo data.
 
 ## Setup
 
@@ -191,10 +198,10 @@ Requires Node 22.12 or later (see `engines` in `package.json`) and `@forge/cli` 
    forge login
    ```
 
-5. Register the app. This replaces the placeholder app ID in `manifest.yml` with your own.
+5. Register the app under the name Janus. This replaces the placeholder app ID in `manifest.yml` with your own. If you leave the name out, the command asks for one.
 
    ```bash
-   forge register
+   forge register Janus
    ```
 
 6. Run the Forge linter:
@@ -232,7 +239,7 @@ External MCP access is off by default. A site or organization admin turns it on,
 
 1. Open admin.atlassian.com.
 2. Go to Apps, then Sites, then your site, then Connected apps.
-3. Select ShipFence MCP and open its app details.
+3. Select the app and open its app details. It is listed under the name it was registered with, Janus if you followed the setup steps.
 4. Under Tools, turn on the three tools.
 
 The `rovo:mcp` module is a Preview feature. If the menu names differ, check the [Atlassian reference](https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/).
@@ -242,28 +249,28 @@ The `rovo:mcp` module is a Preview feature. If the menu names differ, check the 
 `<appId>` is the UUID at the end of `app.id` in `manifest.yml`, after `ari:cloud:ecosystem::app/`:
 
 ```bash
-claude mcp add --transport http shipfence https://mcp.atlassian.com/forge/<appId>
+claude mcp add --transport http janus https://mcp.atlassian.com/forge/<appId>
 ```
 
 Then run `/mcp` inside Claude Code and authenticate.
 
-To make `/shipfence-check` available, install the skill from `SKILL.md` in this repo. Run these commands from the root of this repo.
+To make `/janus-check` available, install the skill from `SKILL.md` in this repo. Run these commands from the root of this repo.
 
 To install it for yourself:
 
 ```bash
-mkdir -p ~/.claude/skills/shipfence-check
+mkdir -p ~/.claude/skills/janus-check
 ```
 
 ```bash
-cp SKILL.md ~/.claude/skills/shipfence-check/SKILL.md
+cp SKILL.md ~/.claude/skills/janus-check/SKILL.md
 ```
 
-To share it with one project only, copy `SKILL.md` to `.claude/skills/shipfence-check/SKILL.md` inside that project.
+To share it with one project only, copy `SKILL.md` to `.claude/skills/janus-check/SKILL.md` inside that project.
 
 ## Ask in Rovo chat
 
-ShipFence also runs as a Rovo agent, named ShipFence. In Rovo chat inside Jira or Confluence, ask whether a release is clear to ship. If you are looking at a Jira issue, the agent is told to use that issue's key. Otherwise it asks for an issue key or a project key.
+Janus also runs as a Rovo agent, named Janus. In Rovo chat inside Jira or Confluence, ask whether a release is clear to ship. If you are looking at a Jira issue, the agent is told to use that issue's key. Otherwise it asks for an issue key or a project key.
 
 The agent can call `evaluate-release-gate` and `get-policy-rules` only. It has no override tool, by design. The verdict still comes only from the deterministic gate, and the agent reports it. Rovo must be available on the site.
 
@@ -271,11 +278,11 @@ Conversation starters:
 
 - Is this release clear to ship?
 - What is blocking this release?
-- What are the ShipFence policy rules?
+- What are the Janus policy rules?
 
 ## Enforce in a Jira workflow
 
-A Jira admin can add the validator "ShipFence release gate" to a workflow transition. While the gate for the issue being moved is BLOCKED, the validator tells Jira to refuse the transition, with a message giving the score, the blocking rules and up to three item keys per rule. The message never contains issue summaries or page titles.
+A Jira admin can add the validator "Janus release gate" to a workflow transition. While the gate for the issue being moved is BLOCKED, the validator tells Jira to refuse the transition, with a message giving the score, the blocking rules and up to three item keys per rule. The message never contains issue summaries or page titles.
 
 Put it on the transition that means "ship", such as Done to Released, not on one that ordinary work uses, such as a shared Done or Create. The gate looks at the whole release, or the whole project when the issue has no fix version, and at anything linked to the issue. So on a shared transition every issue in the release is held back while any blocker is open.
 
@@ -287,7 +294,7 @@ The validator fails closed. If the gate cannot be run or takes longer than 15 se
 
 The gate is read as the app, so the result does not depend on who moves the issue.
 
-To add it, open the workflow editor, select the transition, add a validator and choose "ShipFence release gate". No configuration is needed. To stop enforcing it, remove that validator from the transition in the same editor. Menu wording in Jira can differ.
+To add it, open the workflow editor, select the transition, add a validator and choose "Janus release gate". No configuration is needed. To stop enforcing it, remove that validator from the transition in the same editor. Menu wording in Jira can differ.
 
 `jira:workflowValidator` with a function is a Preview feature in Forge ([Atlassian reference](https://developer.atlassian.com/platform/forge/manifest-reference/modules/jira-workflow-validator/)). It is not yet confirmed on a live site for team-managed projects, so use a company-managed project if the validator is not listed.
 
@@ -296,8 +303,8 @@ To add it, open the workflow editor, select the transition, add a validator and 
 Policy has three layers, lowest to highest:
 
 1. Built-in defaults.
-2. The `SHIPFENCE_POLICY` Forge variable, a JSON object.
-3. The policy saved in app storage under `policy:v1`. A Jira administrator edits it on the ShipFence policy page, see below.
+2. The `JANUS_POLICY` Forge variable, a JSON object.
+3. The policy saved in app storage under `policy:v1`. A Jira administrator edits it on the Janus policy page, see below.
 
 Keys and defaults:
 
@@ -320,11 +327,11 @@ Keys and defaults:
 | `freezeWindows` | `[]` | Change freeze windows. Up to 20 items, each `{ "id", "name", "from", "to" }`. An active window blocks. |
 | `maxUnfinishedIssues` | `null` | Open issues allowed in a release before BLOCK. `null` turns the rule off. A whole number from 0 to 1000. |
 
-Invalid values fall back to the default for that key. The gate then returns a `POLICY_CONFIG` warning, so a bad edit cannot loosen the gate without notice. The two exceptions are `freezeWindows` and `maxUnfinishedIssues`: an invalid value there blocks the gate with `POLICY_INVALID`, see "How the gate decides". A `SHIPFENCE_POLICY` value that is not a JSON object cannot be read, so nothing in it is applied. It does not switch the two exceptions off: both block with `POLICY_INVALID` until the variable is corrected. Saving the Policy tab stores an unfinished-work limit, which ends that one block; the change freezes stay blocked until the variable is corrected. Every verdict carries a `POLICY_CONFIG` warning that says the variable could not be read. Every other key keeps its strict default. A stored policy record that is not an object is handled the same way: both settings block, and the warning says the stored policy could not be read. A Jira admin repairs it on the policy page: Save policy repairs the record and the unfinished-work limit, and the change freezes are then cleared on the Change freezes tab. Reset to defaults does both at once.
+Invalid values fall back to the default for that key. The gate then returns a `POLICY_CONFIG` warning, so a bad edit cannot loosen the gate without notice. The two exceptions are `freezeWindows` and `maxUnfinishedIssues`: an invalid value there blocks the gate with `POLICY_INVALID`, see "How the gate decides". A `JANUS_POLICY` value that is not a JSON object cannot be read, so nothing in it is applied. It does not switch the two exceptions off: both block with `POLICY_INVALID` until the variable is corrected. Saving the Policy tab stores an unfinished-work limit, which ends that one block; the change freezes stay blocked until the variable is corrected. Every verdict carries a `POLICY_CONFIG` warning that says the variable could not be read. Every other key keeps its strict default. A stored policy record that is not an object is handled the same way: both settings block, and the warning says the stored policy could not be read. A Jira admin repairs it on the policy page: Save policy repairs the record and the unfinished-work limit, and the change freezes are then cleared on the Change freezes tab. Reset to defaults does both at once.
 
 A freeze window:
 
-- `id`: lower-case letters, digits and dashes, up to 32 characters, unique in the list. On the policy page the app creates it on the server, from the name, the time and the window's own values. The page never chooses an id. A window written by hand in the `SHIPFENCE_POLICY` variable carries the id you give it.
+- `id`: lower-case letters, digits and dashes, up to 32 characters, unique in the list. On the policy page the app creates it on the server, from the name, the time and the window's own values. The page never chooses an id. A window written by hand in the `JANUS_POLICY` variable carries the id you give it.
 - `name`: letters, digits, spaces, dots, dashes and underscores, up to 60 characters.
 - `from` and `to`: UTC instants written with a `Z`, such as `2026-12-20T00:00:00Z`. Times with an offset or with no zone are rejected. That includes `+00:00`: write `Z`. `from` must be before `to`, and a window lasts 366 days at most.
 - No other fields. A window with an extra field is rejected.
@@ -332,13 +339,13 @@ A freeze window:
 Example. Set a 14-day runbook limit, then redeploy:
 
 ```bash
-forge variables set SHIPFENCE_POLICY '{"maxStaleDocDays":14}'
+forge variables set JANUS_POLICY '{"maxStaleDocDays":14}'
 forge deploy
 ```
 
 ### Edit the policy in Jira
 
-A Jira administrator edits the policy on the ShipFence policy page. Open Jira settings (the cog), then Apps. ShipFence policy is in the sidebar. The menu wording can differ by Jira version.
+A Jira administrator edits the policy on the Janus policy page. Open Jira settings (the cog), then Apps. Janus policy is in the sidebar. The menu wording can differ by Jira version.
 
 The page opens with the setup check (see [Setup check](#setup-check)). Under it are three tabs: Policy, Change freezes and Change history.
 
@@ -350,14 +357,14 @@ On the Policy tab the settings are grouped as Blockers, Incidents, Runbook, Rele
 - **Save is strict.** One invalid value rejects the whole save, and that field is marked. Numbers have ceilings: `maxOpenBlockers` up to 100, `maxStaleDocDays` up to 3650, `maxOverrideHours` up to 720, `maxUnfinishedIssues` up to 1000. Lists hold up to 50 names, and `freezeWindows` up to 20 windows.
 - **Checked on every call.** Each resolver call checks the Administer Jira global permission for the viewer, on the server.
 - **History first.** Each change is written to the change history before the policy itself is written. An entry gives the time, who made the change, and each setting's old and new value. For freeze windows it says which window was added, changed or deleted. When a save, a clear or a reset replaces a stored value that was not valid, the entry says so, even if the new value is the default. This is the record of the moment a gate blocked by `POLICY_INVALID` stops blocking. The entry gives the invalid value's type and, for a list, its length. It never repeats the value. Each change is stored as its own record, so two admins saving at once both leave an entry. Entries are never deleted. The page shows the newest 20.
-- **Reset.** Reset to defaults removes the stored policy, so the `SHIPFENCE_POLICY` variable and the built-in defaults apply. It is the one action that deletes every stored change freeze window at once, and the confirmation says so. The reset is recorded in the history when it changes any value or replaces an invalid one.
+- **Reset.** Reset to defaults removes the stored policy, so the `JANUS_POLICY` variable and the built-in defaults apply. It is the one action that deletes every stored change freeze window at once, and the confirmation says so. The reset is recorded in the history when it changes any value or replaces an invalid one.
 - **Next run.** A saved policy applies to the next gate run.
 
 The `get-policy-rules` tool returns the policy with every key above, `version: 2` for the engine version, and `policyLastChangedAt`: the time of the latest recorded change, or `null`. `invalidStoredKeys` names stored values that were not valid. `blockingStoredKeys` names the ones among them that block the gate. The policy itself is readable by any caller of that tool, because it explains why a release blocks. The change history is for Jira administrators only.
 
 ### Setup check
 
-The setup check is the first section on the ShipFence policy page. It runs when the page opens, and again when you click **Run setup check again**. It answers one question: can the app read what a gate needs? When a gate says "Could not verify", this is where to look.
+The setup check is the first section on the Janus policy page. It runs when the page opens, and again when you click **Run setup check again**. It answers one question: can the app read what a gate needs? When a gate says "Could not verify", this is where to look.
 
 Each row has a status, one sentence and, when something is wrong, one fix. A row says a failed source blocks gates only where the policy blocks. With "Block when a source cannot be read" turned off it says gates warn.
 
@@ -418,7 +425,7 @@ Each row has a status, one sentence and, when something is wrong, one fix. A row
 - If storage is slow, a run comes back without a receipt after 3 seconds. A write that was already under way can still land afterwards. The record is then in storage, and the next run with the same state returns its receipt.
 - A release gate asks Jira for the project's fix versions once more than a project gate does, to decide whether the run is recorded. The release board does not: it has just read them.
 - The release board checks at most 15 unreleased versions per project: the first 15 by release date, then name. The page says when there are more. Release or archive old versions to bring the rest onto the board.
-- A release row on the board cannot be overridden. An override is recorded on one issue, in the ShipFence panel.
+- A release row on the board cannot be overridden. An override is recorded on one issue, in the Janus panel.
 - The board has no cooldown. Each time someone opens it or clicks Re-run all gates it makes up to 16 issue searches as the app. Those count against the app's rate limit, which the workflow validator shares, and the validator refuses a transition when its own read fails. Many board loads at once could therefore refuse transitions for a while.
 - A board row has a receipt but no history tab. A row whose version name is not exactly a name Jira lists, or that could not be recorded inside the board's time budget, has no receipt and says so.
 - The board shows the release date Jira holds and Jira's own "overdue" flag. Dates are not converted.
@@ -426,6 +433,7 @@ Each row has a status, one sentence and, when something is wrong, one fix. A row
 - If Jira's search ever returns an issue without its key or the fields that were asked for, that read counts as failed, and every gate on every surface says "Could not verify" until it stops. This follows Jira's documented reply and has not been seen on a live site.
 - The setup check cannot detect whether external MCP access is switched on. That row always says "Not checked".
 - The workflow validator has not run on a live site yet. Whether Jira refuses the transition and shows the message as described, and what Jira does if the validator function cannot be reached or times out at the platform level, are not documented. Treat enforcement as best effort until confirmed.
+- The icon has not run on a live site yet. Two things are not confirmed there: that Forge deploys a static resource that holds only an SVG file, and that the issue panel, the admin page, the project page and the Rovo agent each show it. Where an icon cannot be loaded, Atlassian shows a generic one.
 - On a transition shared by ordinary work, two or more open blockers hold each other back under the default policy (see "Enforce in a Jira workflow").
 
 ## Judges
@@ -441,13 +449,13 @@ Installation link: <paste link here>
 
 Without the Confluence install, every release shows BLOCKED, because the runbook rule cannot read Confluence.
 
-**Check the install.** Open Jira settings (the cog), then Apps, then **ShipFence policy**. The **Setup check** at the top runs by itself. "Confluence search: Failed" means the Confluence install is missing. "Rollback runbook: Failed" and "Incident issue type: Check" are expected on a new site, and steps 2 and 3 below clear them. Every other row that checked something should say OK.
+**Check the install.** Open Jira settings (the cog), then Apps, then **Janus policy**. The **Setup check** at the top runs by itself. "Confluence search: Failed" means the Confluence install is missing. "Rollback runbook: Failed" and "Incident issue type: Check" are expected on a new site, and steps 2 and 3 below clear them. Every other row that checked something should say OK.
 
 **Test it in five minutes, no script needed.**
 
-1. Open an issue in a Jira software project. Pick one with no fix version, no component and no `service:` label, so the gate checks every open issue in the project and accepts any runbook page. Open the **ShipFence release gate** panel from the issue's Apps menu. Jira's wording can differ. The panel evaluates when it opens. On a clean site it shows BLOCKED. The runbook rule says "No rollback runbook found in Confluence." One line under the verdict says what was checked.
+1. Open an issue in a Jira software project. Pick one with no fix version, no component and no `service:` label, so the gate checks every open issue in the project and accepts any runbook page. Open the **Janus release gate** panel from the issue's Apps menu. Jira's wording can differ. The panel evaluates when it opens. On a clean site it shows BLOCKED. The runbook rule says "No rollback runbook found in Confluence." One line under the verdict says what was checked.
 2. In Confluence, create and publish a page with "runbook" in its title, for example "Rollback runbook". Confluence search can take about a minute to index a new page. Back on the Jira issue, click **Re-run gate**. The runbook rule passes.
-3. If the site has no Jira Service Management incident issue type, the incident rule shows WARN ("Incidents were not checked"). To clear it, open Jira settings (the cog), then Apps, then **ShipFence policy**. Turn off **Check incidents** and click **Save policy**. The change appears on the **Change history** tab, with who made it and when. Click **Re-run gate**. The panel shows CLEAR TO SHIP with a score of 100/100. On a site that has the incident issue type, skip this step. If the project has open issues with priority Highest or Blocker, the gate blocks on them. That is the gate working.
+3. If the site has no Jira Service Management incident issue type, the incident rule shows WARN ("Incidents were not checked"). To clear it, open Jira settings (the cog), then Apps, then **Janus policy**. Turn off **Check incidents** and click **Save policy**. The change appears on the **Change history** tab, with who made it and when. Click **Re-run gate**. The panel shows CLEAR TO SHIP with a score of 100/100. On a site that has the incident issue type, skip this step. If the project has open issues with priority Highest or Blocker, the gate blocks on them. That is the gate working.
 4. Block it. Open another issue in the same project that is not Done, and add the label `security-critical`. Go back to the first issue and click **Re-run gate**. The panel shows BLOCKED, score 60/100, 1 failing, with a link to the labelled issue. The **History** tab shows what changed.
 5. Override it. The **Record override** button appears only while the gate is BLOCKED and you hold the Edit Issues permission on the issue. Click it. In the form, enter an approver name, choose how long the override lasts (up to 72 hours by default), and give a reason of 10 or more characters. Click **Record override**. The panel becomes CLEAR TO SHIP (OVERRIDDEN) and shows the time left. The raw verdict stays BLOCK. An audit comment is posted on the issue. It lists exactly what the override covers and cites the receipt of the blocked run.
 6. Show that the override is scoped. Add the label `security-critical` to a third open issue, then click **Re-run gate** on the first issue. It shows BLOCKED again, because an override never covers a new failure.
@@ -455,13 +463,13 @@ Without the Confluence install, every release shows BLOCKED, because the runbook
 
 **Optional: the release board.** In the project, open **Release gates**. Jira lists it with the project's other pages, and the wording can differ. With no versions it shows an empty state and the gate for all open work in the project. Create two versions in Releases. Add the label `security-critical` to an open issue and set its fix version to the first version. Click **Re-run all gates**. The first version shows BLOCKED. The second does not. **View checks** shows the same checks as the issue panel, with issue keys in place of summaries.
 
-**Optional: Rovo chat.** Open Rovo chat and choose the ShipFence agent. Ask "Is this release clear to ship?" and give the issue key. It reports the same verdict. It cannot record an override.
+**Optional: Rovo chat.** Open Rovo chat and choose the Janus agent. Ask "Is this release clear to ship?" and give the issue key. It reports the same verdict. It cannot record an override.
 
 **Optional: Claude Code through MCP.**
 
 1. Turn on the three tools for external clients. See "Enable the MCP tools for external clients" above.
 2. Connect Claude Code and install the skill. See "Connect Claude Code" above.
-3. Run `/shipfence-check <ISSUE-KEY>` with the key of the issue you tested. While an uncovered `security-critical` issue is open in the project, it reports BLOCK and stops before any pull request. After step 7 it reports PASS.
+3. Run `/janus-check <ISSUE-KEY>` with the key of the issue you tested. While an uncovered `security-critical` issue is open in the project, it reports BLOCK and stops before any pull request. After step 7 it reports PASS.
 
 Through MCP, recording an override needs the Administer Projects permission.
 
@@ -484,7 +492,11 @@ export ATLASSIAN_API_TOKEN=<your-api-token>
 ./scripts/seed_demo.sh
 ```
 
-Optional variables: `SHIP_PROJECT` (default `SHIP`), `CONFLUENCE_SPACE` (default `OPS`), `TASK_TYPE` (default `Task`), `BUG_TYPE` (default `Bug`). The script needs `curl` and `jq`. It labels everything `shipfence-demo`. It refuses to run while labelled issues exist. To reseed, delete them first. See `DEMO_SCRIPT.md` for the reset steps.
+Optional variables: `SHIP_PROJECT` (default `SHIP`), `CONFLUENCE_SPACE` (default `OPS`), `TASK_TYPE` (default `Task`), `BUG_TYPE` (default `Bug`). The script needs `curl` and `jq`. It labels everything `janus-demo`. It refuses to run while labelled issues exist. To reseed, delete them first. See `DEMO_SCRIPT.md` for the reset steps.
+
+## Name
+
+Janus is the Roman god of gates and transitions, shown with two faces.
 
 ## License
 

@@ -1,4 +1,4 @@
-// ShipFence deterministic policy engine.
+// Janus deterministic policy engine.
 //
 // Pure functions only: no Forge imports, no network, no Date.now(). The caller passes the
 // clock (`now`) and normalised evidence, so the same inputs always give the same verdict.
@@ -100,7 +100,7 @@ function invalidPolicyResult(rule, key) {
     rule,
     status: STATUS.BLOCK,
     code: CODE.POLICY_INVALID,
-    message: `The stored policy value for ${key} is not valid, so this rule blocks. A Jira admin must correct it on the ShipFence policy page.`,
+    message: `The stored policy value for ${key} is not valid, so this rule blocks. A Jira admin must correct it on the Janus policy page.`,
     evidence: [],
   };
 }
@@ -187,7 +187,7 @@ export function evaluateIncidents(incidents, policy, serviceName, sources = {}) 
       status: STATUS.WARN,
       code: CODE.NO_INCIDENT_TYPE,
       message:
-        'Incidents were not checked: no issue type named in incidentIssueTypes exists on this site. Correct the names, or turn off the incident check, on the ShipFence policy page.',
+        'Incidents were not checked: no issue type named in incidentIssueTypes exists on this site. Correct the names, or turn off the incident check, on the Janus policy page.',
       evidence: [],
     };
   }
@@ -456,7 +456,7 @@ export function overrideRefusal(result) {
   const blocking = ((result && result.rules) || []).filter((r) => r.status === STATUS.BLOCK);
   const never = [];
   if (blocking.some((r) => r.code === CODE.POLICY_INVALID)) {
-    never.push('a stored policy value is not valid, and a Jira admin must correct it on the ShipFence policy page first');
+    never.push('a stored policy value is not valid, and a Jira admin must correct it on the Janus policy page first');
   }
   if (blocking.some((r) => r.code === CODE.SOURCE_UNAVAILABLE)) {
     never.push('a source could not be read, and an override never covers what could not be checked');

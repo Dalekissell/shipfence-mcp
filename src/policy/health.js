@@ -21,7 +21,7 @@ const info = (id, name, detail, fix = null) => ({ id, name, status: HEALTH.INFO,
 
 // The one thing a failed probe may say about the failure.
 const errorText = (probe) => (Number.isInteger(probe?.httpStatus) ? `HTTP ${probe.httpStatus}` : 'request failed');
-const AGAIN = 'Run the setup check again. If it keeps failing, check that ShipFence is installed on Jira and the site is up.';
+const AGAIN = 'Run the setup check again. If it keeps failing, check that Janus is installed on Jira and the site is up.';
 
 // What a gate does about a source it cannot read is a policy setting ("Block when a source
 // cannot be read"). The rows say what this site's gates do, not what the default would do.
@@ -31,18 +31,18 @@ const label = (key) => (Object.hasOwn(POLICY_LABELS, key) ? `"${POLICY_LABELS[ke
 
 function jiraRow(probe, policy) {
   const name = 'Jira search';
-  if (probe?.ok === true) return ok('jira', name, 'ShipFence can search Jira issues.');
-  return fail('jira', name, `ShipFence could not search Jira issues (${errorText(probe)}). Every gate ${gatesAre(policy)} until it can.`, AGAIN);
+  if (probe?.ok === true) return ok('jira', name, 'Janus can search Jira issues.');
+  return fail('jira', name, `Janus could not search Jira issues (${errorText(probe)}). Every gate ${gatesAre(policy)} until it can.`, AGAIN);
 }
 
 function confluenceRow(probe) {
   const name = 'Confluence search';
-  if (probe?.ok === true) return ok('confluence', name, 'ShipFence can search Confluence.');
+  if (probe?.ok === true) return ok('confluence', name, 'Janus can search Confluence.');
   return fail(
     'confluence',
     name,
-    `ShipFence could not search Confluence (${errorText(probe)}). The runbook rule cannot be checked.`,
-    'Install ShipFence on Confluence for this site, then run the setup check again.',
+    `Janus could not search Confluence (${errorText(probe)}). The runbook rule cannot be checked.`,
+    'Install Janus on Confluence for this site, then run the setup check again.',
   );
 }
 
@@ -91,8 +91,8 @@ function incidentRow(probe, policy) {
     return fail(
       'incidents',
       name,
-      `No incident issue type is visible to ShipFence, but incident projects are set in policy. Every gate ${gatesAre(policy)}.`,
-      'Correct the names under Incident issue types on the Policy tab, or check that ShipFence can see those projects.',
+      `No incident issue type is visible to Janus, but incident projects are set in policy. Every gate ${gatesAre(policy)}.`,
+      'Correct the names under Incident issue types on the Policy tab, or check that Janus can see those projects.',
     );
   }
   if (probe?.step === 'search') {
@@ -100,17 +100,17 @@ function incidentRow(probe, policy) {
       'incidents',
       name,
       `The incident search failed (${errorText(probe)}). Every gate ${gatesAre(policy)}.`,
-      'Check that the projects under Incident projects on the Policy tab exist and that ShipFence can browse them.',
+      'Check that the projects under Incident projects on the Policy tab exist and that Janus can browse them.',
     );
   }
-  return fail('incidents', name, `ShipFence could not read the issue types (${errorText(probe)}). Every gate ${gatesAre(policy)}.`, AGAIN);
+  return fail('incidents', name, `Janus could not read the issue types (${errorText(probe)}). Every gate ${gatesAre(policy)}.`, AGAIN);
 }
 
 function permissionRow(probe) {
   const name = 'Permission lookup (MCP and Rovo)';
   const refused = 'MCP and Rovo calls will be refused.';
   if (probe?.tested === true && probe.ok === true && probe.found === true) {
-    return ok('permission', name, `ShipFence can check a caller's Jira permissions. Tested with your account on ${probe.projectKey}.`);
+    return ok('permission', name, `Janus can check a caller's Jira permissions. Tested with your account on ${probe.projectKey}.`);
   }
   if (probe?.tested === true && probe.ok === true) {
     return fail(
@@ -121,16 +121,16 @@ function permissionRow(probe) {
     );
   }
   if (probe?.tested === true) {
-    return fail('permission', name, `The permission lookup failed (${errorText(probe)}). ${refused}`, 'Reinstall or upgrade ShipFence on Jira so it has the Read Jira users permission.');
+    return fail('permission', name, `The permission lookup failed (${errorText(probe)}). ${refused}`, 'Reinstall or upgrade Janus on Jira so it has the Read Jira users permission.');
   }
   if (probe?.reason === 'no-account') {
-    return fail('permission', name, `ShipFence was not told which account is asking. ${refused}`, 'Reload the page and run the setup check again.');
+    return fail('permission', name, `Janus was not told which account is asking. ${refused}`, 'Reload the page and run the setup check again.');
   }
   if (probe?.reason === 'no-project') {
     return warn('permission', name, 'Not tested: no Jira project that you can browse was found.', 'Create a Jira project, or ask for Browse projects on one, then run the setup check again.');
   }
   if (probe?.reason === 'project-search-failed') {
-    return warn('permission', name, `Not tested: ShipFence could not look for a project you can browse (${errorText(probe)}).`, 'Run the setup check again.');
+    return warn('permission', name, `Not tested: Janus could not look for a project you can browse (${errorText(probe)}).`, 'Run the setup check again.');
   }
   return fail('permission', name, 'The permission lookup was not run.', 'Run the setup check again.');
 }
@@ -139,9 +139,9 @@ const STORAGE_STEPS = { write: 'could not write a test record', read: 'could not
 
 function storageRow(probe) {
   const name = 'App storage';
-  if (probe?.ok === true) return ok('storage', name, 'ShipFence wrote a test record, read it back and deleted it.');
+  if (probe?.ok === true) return ok('storage', name, 'Janus wrote a test record, read it back and deleted it.');
   const what = Object.hasOwn(STORAGE_STEPS, probe?.step) ? STORAGE_STEPS[probe.step] : 'could not use its storage';
-  return fail('storage', name, `ShipFence ${what}. Policy changes, overrides and receipts need storage.`, 'Run the setup check again in a few minutes. If it keeps failing, check the Atlassian status page for Forge.');
+  return fail('storage', name, `Janus ${what}. Policy changes, overrides and receipts need storage.`, 'Run the setup check again in a few minutes. If it keeps failing, check the Atlassian status page for Forge.');
 }
 
 const BLOCKING_NAMES = { freezeWindows: 'the change freezes', maxUnfinishedIssues: 'the unfinished-work limit' };
@@ -177,7 +177,7 @@ const mcpRow = () =>
   info(
     'mcp',
     'External MCP access',
-    'Not checked: ShipFence cannot detect whether external MCP access is switched on for this site.',
+    'Not checked: Janus cannot detect whether external MCP access is switched on for this site.',
     'To check it by hand, follow "Enable the MCP tools for external clients" in the README.',
   );
 

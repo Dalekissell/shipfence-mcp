@@ -49,7 +49,7 @@ export function overrideAuditAdf(override, { recordedBy, gate, receipt } = {}) {
         attrs: { panelType: 'warning' },
         content: [
           para(
-            bold('ShipFence gate override recorded. '),
+            bold('Janus gate override recorded. '),
             text('This is a time-boxed, audited exception. It covers only the failures listed below; any new failure blocks the gate again.'),
           ),
         ],
