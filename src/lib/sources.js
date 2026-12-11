@@ -55,6 +55,10 @@ async function searchAll(requester, jql) {
     const data = await readJson(res, 'Jira search');
     // A reply without an issue list is not "zero issues": treat it as unreadable.
     if (!Array.isArray(data.issues)) throw new SourceError('Jira search returned an unexpected reply');
+    // Each issue must come with its key and the fields that were asked for. One that does
+    // not would be read as an issue with no priority, label or fix version: as no blocker.
+    const whole = (i) => i !== null && typeof i === 'object' && typeof i.key === 'string' && i.key !== '' && i.fields !== null && typeof i.fields === 'object';
+    if (!data.issues.every(whole)) throw new SourceError('Jira search returned an unexpected reply');
     issues.push(...data.issues);
     nextPageToken = data.nextPageToken;
     if (!nextPageToken || data.isLast === true) return issues;
@@ -85,11 +89,6 @@ export async function fetchBlockers(requester, scope, baseUrl) {
   }
 }
 
-/**
- * Open incidents. Incident issue types are looked up by name (policy.incidentIssueTypes)
- * and searched by id. A site with no such type has no incidents to check: that is reported
- * as `notApplicable`, which the engine states in the rule result.
- */
 // The issue types named in policy.incidentIssueTypes that exist on the site.
 async function incidentTypes(requester, policy) {
   const types = await readJson(
@@ -100,6 +99,11 @@ async function incidentTypes(requester, policy) {
   return (types || []).filter((t) => wanted.includes(String(t.name).trim().toLowerCase()));
 }
 
+/**
+ * Open incidents. Incident issue types are looked up by name (policy.incidentIssueTypes)
+ * and searched by id. A site with no such type has no incidents to check: that is reported
+ * as `notApplicable`, which the engine states in the rule result.
+ */
 export async function fetchIncidents(requester, policy, baseUrl) {
   try {
     const issueTypeIds = [...new Set((await incidentTypes(requester, policy)).map((t) => String(t.id)))];
@@ -133,28 +137,24 @@ export function pageUrl(base, id) {
   return /^https:\/\//.test(String(base ?? '')) && /^[0-9]+$/.test(pageId) ? `${base}/pages/viewpage.action?pageId=${pageId}` : null;
 }
 
-// Runbook pages for a scope. Throws when Confluence cannot be searched.
-async function searchRunbooks(requester, scope) {
-  const cql = runbookCql(scope);
-  // Sorted newest first, so the first page always holds the freshest runbook.
-  const res = await requester.requestConfluence(route`/wiki/rest/api/search?cql=${cql}&limit=10`, {
-    headers: { Accept: 'application/json' },
-  });
-  const data = await readJson(res, 'Confluence search');
-  const base = String(data._links?.base || '').replace(/\/$/, '');
-  return (data.results || [])
-    .filter((r) => r.content && r.content.type === 'page')
-    .map((r) => ({
-      id: String(r.content.id),
-      title: r.content.title || r.title || 'Untitled',
-      lastUpdated: r.lastModified || r.content.version?.when || null,
-      url: pageUrl(base, r.content.id),
-    }));
-}
-
 export async function fetchRunbooks(requester, scope) {
   try {
-    return { ok: true, items: await searchRunbooks(requester, scope) };
+    const cql = runbookCql(scope);
+    // Sorted newest first, so the first page always holds the freshest runbook.
+    const res = await requester.requestConfluence(route`/wiki/rest/api/search?cql=${cql}&limit=10`, {
+      headers: { Accept: 'application/json' },
+    });
+    const data = await readJson(res, 'Confluence search');
+    const base = String(data._links?.base || '').replace(/\/$/, '');
+    const items = (data.results || [])
+      .filter((r) => r.content && r.content.type === 'page')
+      .map((r) => ({
+        id: String(r.content.id),
+        title: r.content.title || r.title || 'Untitled',
+        lastUpdated: r.lastModified || r.content.version?.when || null,
+        url: pageUrl(base, r.content.id),
+      }));
+    return { ok: true, items };
   } catch (e) {
     return { ok: false, items: [], error: safeMessage(e) };
   }
@@ -179,8 +179,10 @@ export async function fetchVersionNames(requester, projectKey) {
 /**
  * A project's unreleased, unarchived versions for the release board: the first 15 by release
  * date then name, with the total and whether any were left out (policy/board.js). Returns
- * `{ ok, versions, total, truncated, error }` and never throws. Each version is
- * `{ id, name, releaseDate, overdue, url }`.
+ * `{ ok, versions, total, truncated, names, error }` and never throws. Each version is
+ * `{ id, name, releaseDate, overdue, url }`. `names` is every fix version name in the project
+ * exactly as Jira lists it, released and archived ones too: what `fetchVersionNames` returns,
+ * from the same read.
  */
 export async function fetchVersions(requester, projectKey, baseUrl) {
   try {
@@ -194,9 +196,10 @@ export async function fetchVersions(requester, projectKey, baseUrl) {
       total,
       truncated,
       versions: versions.map((v) => ({ ...v, url: baseUrl && v.id ? `${baseUrl}/projects/${projectKey}/versions/${v.id}` : null })),
+      names: raw.map((v) => v?.name).filter((n) => typeof n === 'string'),
     };
   } catch (e) {
-    return { ok: false, versions: [], total: 0, truncated: false, error: safeMessage(e) };
+    return { ok: false, versions: [], total: 0, truncated: false, names: [], error: safeMessage(e) };
   }
 }
 
@@ -349,8 +352,12 @@ export async function probeJiraSearch(requester) {
  */
 export async function probeRunbooks(requester) {
   try {
-    const items = await searchRunbooks(requester, { serviceName: null });
-    return { ok: true, pages: items.map((p) => ({ lastUpdated: p.lastUpdated })) };
+    const res = await requester.requestConfluence(route`/wiki/rest/api/search?cql=${runbookCql({ serviceName: null })}&limit=10`, {
+      headers: { Accept: 'application/json' },
+    });
+    const data = await readJson(res, 'Confluence search');
+    const pages = (data.results || []).filter((r) => r.content && r.content.type === 'page');
+    return { ok: true, pages: pages.map((r) => ({ lastUpdated: r.lastModified || r.content.version?.when || null })) };
   } catch (e) {
     return probeFailure(e);
   }

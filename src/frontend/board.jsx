@@ -32,7 +32,7 @@ import ForgeReconciler, {
 import { invoke } from '@forge/bridge';
 import { ErrorSlab, GateDetail, SLAB, VERDICT_LOZENGE, VerdictSlab } from './gate-detail.jsx';
 import { relativeTime, utcLabel } from '../policy/panel.js';
-import { NO_RECEIPT_NOTE, boardOverrideNote, dueView, rowName, rowView, sortRows, spotlight, spotlightTitle, summaryCounts, truncationNote } from '../policy/board.js';
+import { boardOverrideNote, dueView, noReceiptNote, rowName, rowView, sortRows, spotlight, spotlightTitle, summaryCounts, truncationNote } from '../policy/board.js';
 
 const TICK_MS = 60 * 1000;
 const ICON_COLOR = { blocked: 'color.icon.danger', warn: 'color.icon.warning', clear: 'color.icon.success', overridden: 'color.icon.discovery' };
@@ -168,6 +168,7 @@ function tableRow(row, { projectKey, now, highlighted, onOpen }) {
 }
 
 // The detail is the issue panel's own body, read-only: no re-run, no history, no override.
+// A recorded row shows its receipt in the foot, as the panel does.
 function DetailModal({ row, projectKey, onClose }) {
   const name = rowName(row, projectKey);
   return (
@@ -176,7 +177,7 @@ function DetailModal({ row, projectKey, onClose }) {
         <ModalTitle>{row.kind === 'version' ? `${name}: release gate` : `${name}: gate`}</ModalTitle>
       </ModalHeader>
       <ModalBody>
-        <GateDetail gate={row.gate} error={row.gate ? null : row.error} headingLevel="h3" overrideNote={boardOverrideNote(row.gate)} receiptNote={NO_RECEIPT_NOTE} />
+        <GateDetail gate={row.gate} error={row.gate ? null : row.error} headingLevel="h3" overrideNote={boardOverrideNote(row.gate)} receiptNote={noReceiptNote(row.gate)} />
       </ModalBody>
       <ModalFooter>
         <Button appearance="subtle" onClick={onClose}>

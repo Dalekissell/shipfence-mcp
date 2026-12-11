@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 
 import { evaluateGate } from '../src/policy/engine.js';
 import { normalizePolicy, DEFAULT_POLICY } from '../src/policy/defaults.js';
-import { boardResponse, BOARD_OVERRIDE_NOTE, NO_RECEIPT_NOTE, ROW_ERROR } from '../src/policy/board.js';
+import { boardResponse, BOARD_OVERRIDE_NOTE, ROW_ERROR } from '../src/policy/board.js';
 import { healthRows, healthSummary } from '../src/policy/health.js';
 import { act, all, build, buildBridge, buildUiKit, button, cleanup, click, headings, mountEntry, reactUrl, readSrc, srcUrl, text, textOf, unmountAll } from './fixtures/ui-harness.js';
 
@@ -58,8 +58,8 @@ const blocker = (n, release) => ({ key: `SHIP-${n}`, summary: 'SQL injection in 
 const gateFor = (name, over = {}) => ({
   ...evaluateGate({ target: name ? `release:SHIP:${name}` : 'project:SHIP', releaseTag: name, now: at(0), issues: [], incidents: [], docs: [DOC], overrides: [], sources: {}, ...over }),
   scope: { projectKey: 'SHIP', issueKey: null, releaseTag: name, serviceName: null },
-  receipt: null,
-  stateSince: null,
+  receipt: 'ab'.repeat(32),
+  stateSince: at(-30),
   policyHash: 'cd'.repeat(32),
 });
 const versionRow = (id, name, gate, over = {}) => ({
@@ -166,12 +166,17 @@ describe('release board', () => {
     assert.match(body, /No open blockers Blocked 2 open blocker issues; policy allows 0\. SHIP-7 SHIP-8/);
     assert.match(body, /Runbook page \(2 days old\)/);
     assert.ok(body.includes(BOARD_OVERRIDE_NOTE));
-    assert.ok(body.includes(NO_RECEIPT_NOTE));
+    // The receipt is shown as the issue panel's footer shows it: the fingerprint of the stored gate record.
+    const receipt = m.findAll((n) => n.type === 'Textfield');
+    assert.equal(receipt.length, 1);
+    assert.deepEqual([receipt[0].props.value, receipt[0].props.isReadOnly], ['ab'.repeat(32), true]);
+    assert.match(body, /Verdict receipt Fingerprint of the stored gate record: this verdict, its evidence and the policy\./);
+    assert.match(body, /This state since 30 min ago\. Policy cdcdcdcdcdcd\./);
+    assert.ok(!/verifiable|No receipt/.test(body));
     assert.ok(!body.includes('SQL injection') && !body.includes('Payments'));
     assert.ok(!body.includes('issues you cannot open'));
     for (const label of ['Record override', 'Re-run gate']) assert.equal(m.findAll((n) => (n.type === 'Button' || n.type === 'LoadingButton') && textOf(n) === label).length, 0, label);
     assert.equal(m.findAll((n) => n.type === 'Tabs').length, 0);
-    assert.equal(m.findAll((n) => n.type === 'Textfield').length, 0);
     // In the modal the verdict heading sits one level down, like the spotlight.
     assert.deepEqual(m.findAll((n) => n.type === 'Heading' && n.props.size === 'large' && n.props.as === 'h3').map(textOf), ['BLOCKED']);
     const open = m.findAll((n) => n.type === 'LinkButton')[0];
@@ -179,6 +184,19 @@ describe('release board', () => {
     await click(m.findAll((n) => n.type === 'Button' && textOf(n) === 'Close')[0]);
     assert.equal(all(r, 'Modal').length, 0);
     assert.equal(calls.length, 1, 'opening a row reads nothing');
+  });
+
+  test('a row that was not recorded has no receipt field and says why, in the words the run gave', async () => {
+    const unrecorded = (note) => ({ ...gateFor('v1'), receipt: null, stateSince: null, warnings: note ? [{ rule: 'HISTORY', message: note }] : [] });
+    const data = boardOf([versionRow(1, 'v1', unrecorded('This run was not recorded.')), versionRow(2, 'v2', unrecorded(null)), projectRow()]);
+    const { r } = await mountEntry(boardUrl, { listGates: ok(data) });
+    await click(viewChecks(r, 'version:1'));
+    assert.equal(modal(r).findAll((n) => n.type === 'Textfield').length, 0);
+    assert.match(textOf(modal(r)), /This run was not recorded\. The verdict is not affected\./);
+    assert.match(textOf(modal(r)), /CLEAR TO SHIP/);
+    await act(async () => modal(r).props.onClose());
+    await click(viewChecks(r, 'version:2'));
+    assert.match(textOf(modal(r)), /No receipt: this run was not recorded\. The verdict is not affected\./);
   });
 
   test('a row that is not blocked says nothing about overrides; the project row has no version link', async () => {

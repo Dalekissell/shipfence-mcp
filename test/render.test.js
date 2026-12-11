@@ -248,7 +248,7 @@ describe('rule cards', () => {
       ['Pass', 'success', false],
       ['Not checked', 'default', false],
     ]);
-    assert.match(text(r), /ShipFence could not read incidents, so it cannot say this check passes\. No override can cover this\. Ask a Jira admin to check that ShipFence is installed for this site and can read incidents\. Error: Jira search returned HTTP 500/);
+    assert.match(text(r), /ShipFence could not read incidents, so it cannot say this check passes\. No override can cover this\. Ask a Jira admin to run the setup check on the ShipFence policy page\. It shows whether ShipFence can read incidents\. Error: Jira search returned HTTP 500/);
     assert.match(text(r), /Could not verify incidents\. The release is blocked until ShipFence can read it\./); // the slab's top reason
     const cards = all(r, 'Box').filter((b) => b.props.xcss?.borderStyle === 'solid');
     assert.deepEqual(cards.map((c) => c.props.backgroundColor), ['color.background.neutral', 'color.background.danger', 'color.background.warning', undefined, undefined]);

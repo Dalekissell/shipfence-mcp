@@ -183,6 +183,18 @@ describe('setup check rows', () => {
     assert.deepEqual(rowOf('mcp', { jiraSearch: { ok: false, httpStatus: 500 } }), mcp);
   });
 
+  test('every source a gate can fail to read has a row here, so "run the setup check" is true advice', async () => {
+    const { unverifiedText } = await import('../src/policy/panel.js');
+    const ROW_FOR = { jira: 'jira', incidents: 'incidents', confluence: 'confluence' };
+    const ids = rows().map((r) => r.id);
+    for (const [source, id] of Object.entries(ROW_FOR)) {
+      assert.ok(ids.includes(id), source);
+      assert.match(unverifiedText({ status: 'BLOCK', code: 'SOURCE_UNAVAILABLE', source }).body, /Ask a Jira admin to run the setup check on the ShipFence policy page\./);
+    }
+    // A fix version name is fixed on the version, not on the policy page.
+    assert.doesNotMatch(unverifiedText({ status: 'BLOCK', code: 'SOURCE_UNAVAILABLE', source: 'release' }).body, /setup check/);
+  });
+
   test('the summary counts only rows that checked something', () => {
     assert.deepEqual(healthSummary(rows()), { checked: 8, attention: 0, line: 'All 8 checks passed.' });
     const bad = healthSummary(rows({ jiraSearch: { ok: false, httpStatus: 500 }, runbooks: { ok: true, pages: [{ lastUpdated: daysBefore(45) }] } }));

@@ -18,7 +18,6 @@ export const CONCURRENCY = 5;
 export const ROW_ERROR = 'The gate could not run. Re-run all gates to try again.';
 export const BOARD_OVERRIDE_NOTE =
   'This gate cannot be overridden from the board. An override is recorded on one issue: open the release issue and use the ShipFence panel there.';
-export const NO_RECEIPT_NOTE = 'The board does not keep a receipt for its runs yet. The verdict is not affected.';
 
 const RELEASE_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -218,6 +217,16 @@ export function spotlightTitle(row, projectKey) {
 export function truncationNote(versions) {
   if (!versions || versions.truncated !== true) return null;
   return `Showing the first ${versions.shown} of ${versions.total} unreleased versions, by release date. The others were not checked. Release or archive old versions to bring the rest onto the board.`;
+}
+
+/**
+ * Why a row has no receipt, in the words the run itself gave, for the foot of the detail.
+ * Undefined when the row has a receipt, or gave no reason: the detail then says its own line.
+ */
+export function noReceiptNote(gate) {
+  if (!gate || gate.receipt) return undefined;
+  const said = (gate.warnings || []).find((w) => w.rule === 'HISTORY')?.message;
+  return typeof said === 'string' && said !== '' ? `${said} The verdict is not affected.` : undefined;
 }
 
 /** The line under a blocked row that says why it has no override button, or null. */
