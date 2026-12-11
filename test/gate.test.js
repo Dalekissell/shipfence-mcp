@@ -114,7 +114,7 @@ mock.module('@forge/api', {
 const { evaluateReleaseGate, getPolicyRules, recordGateOverride } = await import('../src/mcp/actions.js');
 const { handler: panel } = await import('../src/resolvers/index.js');
 const { recordOverride } = await import('../src/lib/gate.js');
-const { savePolicy, saveFreezeWindows } = await import('../src/lib/store.js');
+const { savePolicy, saveFreezeWindows, resetPolicy } = await import('../src/lib/store.js');
 const { validate: validateTransition } = await import('../src/workflow/validator.js');
 
 const issue = (key, over = {}) => ({
@@ -523,20 +523,97 @@ describe('a SHIPFENCE_POLICY variable that is not a JSON object', () => {
     }
   });
 
-  test('a saved policy sets both keys, so the gate no longer blocks; the warning stays until the variable is fixed', async () => {
+  test('Save policy repairs the limit and not the windows; the explicit clear unblocks them; the warning stays until the variable is fixed', async () => {
     process.env.SHIPFENCE_POLICY = '{not json';
     await savePolicy({}, { by: 'acc-admin' });
+    const saved = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(saved.verdict, 'BLOCK');
+    assert.deepEqual([ruleOf(saved, 'CHANGE_FREEZE').code, ruleOf(saved, 'RELEASE_SCOPE_COMPLETE').code], ['POLICY_INVALID', 'RELEASE_SCOPE_NOT_CHECKED']);
+    await new Promise((resolve) => setTimeout(resolve, 3));
+    await saveFreezeWindows({ op: 'clear-invalid' }, { by: 'acc-admin' });
     const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
     assert.equal(r.verdict, 'PASS');
     assert.deepEqual([ruleOf(r, 'CHANGE_FREEZE').code, ruleOf(r, 'RELEASE_SCOPE_COMPLETE').code], ['OK', 'RELEASE_SCOPE_NOT_CHECKED']);
     assert.equal(variableWarning(r).length, 1);
-    // That save unblocked every gate, so it left a record, and the record does not repeat the marker text.
-    const history = [...store.entries()].filter(([k]) => k.startsWith('policy-history:v1:')).map(([, v]) => v);
-    assert.equal(history.length, 1);
-    assert.deepEqual(history[0].changes, [
-      { key: 'freezeWindows', change: 'invalid-replaced', was: 'text', to: [] },
-      { key: 'maxUnfinishedIssues', change: 'invalid-replaced', was: 'text', to: null },
+    // Each step that unblocked a rule left its own record, and no record repeats the marker text.
+    const history = [...store.entries()].filter(([k]) => k.startsWith('policy-history:v1:')).map(([, v]) => v).sort((x, y) => x.at.localeCompare(y.at));
+    assert.deepEqual(history.map((h) => [h.action, h.changes]), [
+      ['save', [{ key: 'maxUnfinishedIssues', change: 'invalid-replaced', was: 'text', to: null }]],
+      ['clear-invalid', [{ key: 'freezeWindows', change: 'invalid-replaced', was: 'text', to: [] }]],
     ]);
+  });
+});
+
+describe('a stored policy record that is not an object (damaged storage)', () => {
+  const storageWarning = (r) => r.warnings.filter((w) => w.rule === 'POLICY_CONFIG');
+
+  test('it does not turn the new rules off: both block with POLICY_INVALID and a warning says the stored policy could not be read', async () => {
+    for (const record of ['garbage', '', 0, 42, false, true, [], ['x']]) {
+      store.clear();
+      store.set('policy:v1', record);
+      for (const input of [{ issueKey: 'SHIP-1' }, { projectKey: 'SHIP' }]) {
+        const r = await evaluateReleaseGate(input, DEV);
+        const label = `${JSON.stringify(record)} ${JSON.stringify(input)}`;
+        assert.equal(r.verdict, 'BLOCK', label);
+        assert.deepEqual(r.failedRules.map((f) => f.rule), ['CHANGE_FREEZE', 'RELEASE_SCOPE_COMPLETE'], label);
+        assert.deepEqual([ruleOf(r, 'CHANGE_FREEZE').code, ruleOf(r, 'RELEASE_SCOPE_COMPLETE').code], ['POLICY_INVALID', 'POLICY_INVALID'], label);
+        assert.equal(storageWarning(r).length, 1, label);
+        assert.match(storageWarning(r)[0].message, /^The stored policy could not be read: the storage record is damaged\./, label);
+        assert.ok(!JSON.stringify(r).includes('garbage'), label);
+      }
+    }
+  });
+
+  test('nothing stored, or an object, raises no warning and blocks nothing', async () => {
+    for (const record of [undefined, null, {}, { maxStaleDocDays: 14 }]) {
+      store.clear();
+      if (record !== undefined) store.set('policy:v1', record);
+      const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+      assert.equal(r.verdict, 'PASS', JSON.stringify(record));
+      assert.deepEqual(r.warnings, [], JSON.stringify(record));
+    }
+  });
+
+  test('the keys that already had strict defaults keep them, and overrides are refused', async () => {
+    store.set('policy:v1', 'garbage');
+    site.pages = [page('Payments rollback runbook', daysAgo(45))];
+    site.issues = [SECURITY_BUG];
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(ruleOf(r, 'RUNBOOK_FRESHNESS').code, 'STALE_RUNBOOK');
+    assert.equal(ruleOf(r, 'NO_OPEN_BLOCKERS').code, 'OPEN_BLOCKERS');
+    assert.equal((await invokePanel('evaluate')).data.canOverride, false);
+    assert.equal((await invokePanel('override', OVERRIDE)).ok, false);
+    assert.equal((await recordGateOverride({ issueKey: 'SHIP-1', ...OVERRIDE }, ADMIN)).error, 'INVALID_OVERRIDE');
+    assert.equal(site.comments.length, 0);
+    assert.equal(store.get('policy:v1'), 'garbage');
+    assert.equal((await validateTransition({ issue: { id: '1', key: 'SHIP-1' } })).result, false);
+  });
+
+  test('a damaged record and an unreadable variable each get their own warning', async () => {
+    store.set('policy:v1', 'garbage');
+    process.env.SHIPFENCE_POLICY = '{not json';
+    const r = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(storageWarning(r).length, 2);
+    assert.match(storageWarning(r)[0].message, /^The SHIPFENCE_POLICY variable could not be read/);
+    assert.match(storageWarning(r)[1].message, /^The stored policy could not be read/);
+  });
+
+  test('Save policy, the clear and the reset repair it, and the warning goes once the record is an object again', async () => {
+    store.set('policy:v1', 'garbage');
+    await savePolicy({}, { by: 'acc-admin' });
+    const saved = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.deepEqual([ruleOf(saved, 'CHANGE_FREEZE').code, ruleOf(saved, 'RELEASE_SCOPE_COMPLETE').code], ['POLICY_INVALID', 'RELEASE_SCOPE_NOT_CHECKED']);
+    assert.deepEqual(saved.warnings, []);
+    await saveFreezeWindows({ op: 'clear-invalid' }, { by: 'acc-admin' });
+    assert.equal((await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV)).verdict, 'PASS');
+
+    store.clear();
+    store.set('policy:v1', 'garbage');
+    await resetPolicy({ by: 'acc-admin' });
+    const reset = await evaluateReleaseGate({ issueKey: 'SHIP-1' }, DEV);
+    assert.equal(reset.verdict, 'PASS');
+    assert.deepEqual(reset.warnings, []);
+    assert.equal([...store.keys()].filter((k) => k.startsWith('policy-history:v1:')).length, 1);
   });
 });
 

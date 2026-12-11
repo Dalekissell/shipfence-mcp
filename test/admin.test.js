@@ -753,63 +753,183 @@ describe('admin resolver: presets, the release limit and change freeze windows',
     assert.deepEqual((await invoke('getPolicy')).data.blocking, ['maxUnfinishedIssues']);
   });
 
-  test('adding a window replaces an invalid stored list, and saving the policy clears every invalid value', async () => {
-    process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none' });
-    assert.deepEqual((await invoke('getPolicy')).data.blocking, ['freezeWindows']);
-    const fixed = await add();
-    assert.equal(fixed.ok, true);
-    assert.deepEqual(fixed.data.blocking, []);
-    assert.deepEqual(fixed.data.history[0].changes, [{ key: 'freezeWindows', change: 'invalid-replaced', was: 'text', to: windowsOf(fixed) }]);
-    store.clear();
-    process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none', maxUnfinishedIssues: 'many' });
-    const saved = await invoke('savePolicy', { policy: form() });
-    assert.equal(saved.ok, true);
-    assert.deepEqual(saved.data.blocking, []);
-    assert.deepEqual(saved.data.invalid, []);
+  const clearInvalid = (accountId) => op({ op: 'clear-invalid' }, accountId);
+  const codes = async () => {
+    const { evaluateGate } = await import('../src/policy/engine.js');
+    const { loadStoredPolicy } = await import('../src/lib/store.js');
+    const r = evaluateGate({ target: 'project:SHIP', policy: await loadStoredPolicy(), now: '2026-12-10T12:00:00.000Z', issues: [], incidents: [], docs: [{ id: '1', title: 'Rollback runbook', lastUpdated: '2026-12-09T00:00:00.000Z' }] });
+    return r.rules.filter((x) => ['CHANGE_FREEZE', 'RELEASE_SCOPE_COMPLETE'].includes(x.rule)).map((x) => x.code).join();
+  };
+  const WINDOWS_CLEARED = { key: 'freezeWindows', change: 'invalid-replaced', was: 'text', to: [] };
+  const LIMIT_REPLACED = { key: 'maxUnfinishedIssues', change: 'invalid-replaced', was: 'text', to: null };
+
+  describe('stored freeze windows that are not valid are repaired only by an explicit, recorded action', () => {
+    test('Save policy does not repair them: the stored value is written back untouched and the gate keeps blocking', async () => {
+      for (const broken of ['broken', [{ id: 'x', name: 'X', from: 'soon', to: 'later' }], { 0: 'x' }, 7, null]) {
+        store.clear();
+        store.set('policy:v1', { freezeWindows: broken, maxStaleDocDays: 30 });
+        const label = JSON.stringify(broken);
+        const saved = await invoke('savePolicy', { policy: form({ maxStaleDocDays: '7' }) });
+        assert.equal(saved.ok, true, label);
+        assert.equal(saved.data.policy.maxStaleDocDays, 7, label);
+        assert.deepEqual(saved.data.blocking, ['freezeWindows'], label);
+        assert.deepEqual(store.get('policy:v1').freezeWindows, broken, label);
+        assert.equal(store.get('policy:v1').maxStaleDocDays, 7, label);
+        assert.equal(await codes(), 'POLICY_INVALID,RELEASE_SCOPE_NOT_CHECKED', label);
+        // Only the setting that was saved is in the history. Nothing says the windows were replaced.
+        assert.deepEqual(saved.data.history.map((h) => h.changes), [[{ key: 'maxStaleDocDays', from: 30, to: 7 }]], label);
+      }
+    });
+
+    test('nothing a Policy tab save sends can repair them either', async () => {
+      store.set('policy:v1', { freezeWindows: 'broken' });
+      for (const freezeWindows of [[], '', null, [{ id: 'a', name: 'A', from: '2027-03-01T00:00:00Z', to: '2027-03-02T00:00:00Z' }]]) {
+        const saved = await invoke('savePolicy', { policy: { ...form(), freezeWindows } });
+        assert.equal(saved.ok, true);
+        assert.deepEqual(saved.data.blocking, ['freezeWindows']);
+        assert.equal(store.get('policy:v1').freezeWindows, 'broken');
+      }
+      assert.equal(historyKeys().length, 0);
+    });
+
+    test('when the invalid value comes from the variable, Save policy leaves the storage record without one', async () => {
+      process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none' });
+      const saved = await invoke('savePolicy', { policy: form({ maxStaleDocDays: '7' }) });
+      assert.equal(saved.ok, true);
+      assert.deepEqual(saved.data.blocking, ['freezeWindows']);
+      assert.equal(Object.hasOwn(store.get('policy:v1'), 'freezeWindows'), false);
+      // So correcting the variable is enough: nothing stale was copied into storage.
+      process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: [] });
+      assert.deepEqual((await invoke('getPolicy')).data.blocking, []);
+    });
+
+    test('add, edit and delete are refused while the stored windows are not valid', async () => {
+      store.set('policy:v1', { freezeWindows: 'broken' });
+      for (const operation of [{ op: 'add', window: fresh() }, { op: 'edit', id: 'x', window: fresh() }, { op: 'delete', id: 'x' }]) {
+        const res = await op(operation);
+        assert.equal(res.ok, false, operation.op);
+        assert.equal(res.code, 'INVALID_POLICY', operation.op);
+        assert.deepEqual(res.invalid, ['freezeWindows'], operation.op);
+        assert.match(res.error, /cannot be read, so every gate is blocked\. Clear them/, operation.op);
+      }
+      assert.deepEqual(store.get('policy:v1'), { freezeWindows: 'broken' });
+      assert.equal(historyKeys().length, 0);
+    });
+
+    test('clear-invalid sets them to an empty list, unblocks the gate and is recorded', async () => {
+      store.set('policy:v1', { freezeWindows: 'broken', maxStaleDocDays: 7 });
+      assert.equal(await codes(), 'POLICY_INVALID,RELEASE_SCOPE_NOT_CHECKED');
+      const cleared = await clearInvalid();
+      assert.equal(cleared.ok, true, JSON.stringify(cleared));
+      assert.deepEqual(cleared.data.blocking, []);
+      assert.deepEqual(store.get('policy:v1'), { freezeWindows: [], maxStaleDocDays: 7 });
+      assert.equal(await codes(), 'OK,RELEASE_SCOPE_NOT_CHECKED');
+      assert.equal(historyKeys().length, 1);
+      assert.equal(cleared.data.history[0].by, 'acc-admin');
+      assert.equal(cleared.data.history[0].action, 'clear-invalid');
+      assert.deepEqual(cleared.data.history[0].changes, [WINDOWS_CLEARED]);
+      assert.ok(!JSON.stringify(cleared.data.history).includes('broken'));
+      // Windows can be added again afterwards.
+      assert.equal((await add()).ok, true);
+    });
+
+    test('clear-invalid is accepted only when the stored windows are not valid', async () => {
+      const refused = await clearInvalid();
+      assert.equal(refused.ok, false);
+      assert.equal(refused.code, 'INVALID_POLICY');
+      assert.match(refused.error, /nothing to clear/);
+      assert.equal(store.size, 0);
+      const [w] = windowsOf(await add());
+      await tick();
+      // It can never be used to delete valid windows without going through each delete.
+      for (const operation of [{ op: 'clear-invalid' }, { op: 'clear-invalid', force: true }, { op: 'clear-invalid', window: fresh() }]) {
+        assert.equal((await op(operation)).ok, false);
+      }
+      assert.deepEqual(store.get('policy:v1').freezeWindows, [w]);
+      assert.equal(historyKeys().length, 1); // the add
+    });
+
+    test('clear-invalid needs a Jira admin, and is recorded before it is stored', async () => {
+      store.set('policy:v1', { freezeWindows: 'broken' });
+      isAdmin = false;
+      assert.equal((await clearInvalid('acc-dev')).code, 'FORBIDDEN');
+      isAdmin = true;
+      failSetOn = 'policy-history:v1:';
+      assert.equal((await clearInvalid()).ok, false);
+      assert.deepEqual(store.get('policy:v1'), { freezeWindows: 'broken' });
+      assert.equal(await codes(), 'POLICY_INVALID,RELEASE_SCOPE_NOT_CHECKED');
+    });
+
+    test('clear-invalid touches nothing else: another invalid value stays, and keeps blocking', async () => {
+      store.set('policy:v1', { freezeWindows: 'broken', maxUnfinishedIssues: 'many', maxStaleDocDays: 0 });
+      const cleared = await clearInvalid();
+      assert.equal(cleared.ok, true);
+      assert.deepEqual(store.get('policy:v1'), { freezeWindows: [], maxUnfinishedIssues: 'many', maxStaleDocDays: 0 });
+      assert.deepEqual(cleared.data.blocking, ['maxUnfinishedIssues']);
+      assert.deepEqual(cleared.data.history[0].changes, [WINDOWS_CLEARED]);
+      assert.equal(await codes(), 'OK,POLICY_INVALID');
+    });
+
+    test('clear-invalid works when the invalid value comes from the variable', async () => {
+      process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none', maxStaleDocDays: 14 });
+      assert.deepEqual((await invoke('getPolicy')).data.blocking, ['freezeWindows']);
+      const cleared = await clearInvalid();
+      assert.equal(cleared.ok, true);
+      assert.deepEqual(cleared.data.blocking, []);
+      assert.deepEqual(store.get('policy:v1'), { freezeWindows: [] });
+      assert.equal(cleared.data.policy.maxStaleDocDays, 14);
+      assert.deepEqual(cleared.data.history[0].changes, [WINDOWS_CLEARED]);
+    });
   });
 
-  // The reviewer's probe. Every gate was blocking with POLICY_INVALID; a save or a reset of
+  // The reviewer's probe. Every gate was blocking with POLICY_INVALID. A save or a reset of
   // the defaults over the damaged values shows "no difference" between the fallback and the
-  // new value, and the gates stop blocking. That moment must always leave a record.
+  // new value. The moment a gate stops blocking must always leave a record, and for the
+  // freeze windows it must be an action that says so: the clear, or the reset.
   describe('a gate that stops blocking always leaves a record', () => {
     const DAMAGED = { freezeWindows: 'broken', maxUnfinishedIssues: 'many' };
-    const codes = async () => {
-      const { evaluateGate } = await import('../src/policy/engine.js');
-      const { loadStoredPolicy } = await import('../src/lib/store.js');
-      const r = evaluateGate({ target: 'project:SHIP', policy: await loadStoredPolicy(), now: '2026-12-10T12:00:00.000Z', issues: [], incidents: [], docs: [{ id: '1', title: 'Rollback runbook', lastUpdated: '2026-12-09T00:00:00.000Z' }] });
-      return r.rules.filter((x) => ['CHANGE_FREEZE', 'RELEASE_SCOPE_COMPLETE'].includes(x.rule)).map((x) => x.code).join();
-    };
-    const REPLACED = [
-      { key: 'freezeWindows', change: 'invalid-replaced', was: 'text', to: [] },
-      { key: 'maxUnfinishedIssues', change: 'invalid-replaced', was: 'text', to: null },
-    ];
 
-    test('saving the defaults over invalid stored values is recorded', async () => {
+    test('saving the Policy tab repairs the limit, with a record, and leaves the windows invalid and blocking', async () => {
       store.set('policy:v1', { ...DAMAGED });
       assert.equal(await codes(), 'POLICY_INVALID,POLICY_INVALID');
       const saved = await invoke('savePolicy', { policy: form() });
       assert.equal(saved.ok, true);
-      assert.equal(await codes(), 'OK,RELEASE_SCOPE_NOT_CHECKED');
+      assert.equal(await codes(), 'POLICY_INVALID,RELEASE_SCOPE_NOT_CHECKED');
+      assert.deepEqual(saved.data.blocking, ['freezeWindows']);
+      assert.equal(store.get('policy:v1').freezeWindows, 'broken');
       assert.equal(historyKeys().length, 1);
       assert.equal(saved.data.history[0].by, 'acc-admin');
       assert.equal(saved.data.history[0].action, 'save');
-      assert.deepEqual(saved.data.history[0].changes, REPLACED);
+      assert.deepEqual(saved.data.history[0].changes, [LIMIT_REPLACED]);
       assert.ok(!JSON.stringify(saved.data.history).includes('broken') && !JSON.stringify(saved.data.history).includes('many'));
     });
 
-    test('resetting over invalid stored values is recorded', async () => {
+    test('the explicit clear then unblocks the windows, with its own record', async () => {
+      store.set('policy:v1', { ...DAMAGED });
+      await invoke('savePolicy', { policy: form() });
+      await tick();
+      const cleared = await clearInvalid();
+      assert.equal(await codes(), 'OK,RELEASE_SCOPE_NOT_CHECKED');
+      assert.deepEqual(cleared.data.blocking, []);
+      assert.equal(historyKeys().length, 2);
+      assert.equal(cleared.data.history[0].action, 'clear-invalid');
+      assert.deepEqual(cleared.data.history[0].changes, [WINDOWS_CLEARED]);
+    });
+
+    test('resetting over invalid stored values unblocks both, and is recorded', async () => {
       store.set('policy:v1', { ...DAMAGED });
       const reset = await invoke('resetPolicy');
       assert.equal(reset.ok, true);
       assert.equal(await codes(), 'OK,RELEASE_SCOPE_NOT_CHECKED');
       assert.equal(reset.data.history[0].action, 'reset');
-      assert.deepEqual(reset.data.history[0].changes, REPLACED);
+      assert.deepEqual(reset.data.history[0].changes, [WINDOWS_CLEARED, LIMIT_REPLACED]);
     });
 
-    test('if the record cannot be written, the invalid value stays and the gates keep blocking', async () => {
+    test('if the record cannot be written, the invalid values stay and the gates keep blocking', async () => {
       store.set('policy:v1', { ...DAMAGED });
       failSetOn = 'policy-history:v1:';
       assert.equal((await invoke('savePolicy', { policy: form() })).ok, false);
+      assert.equal((await clearInvalid()).ok, false);
       assert.equal((await invoke('resetPolicy')).ok, false);
       assert.deepEqual(store.get('policy:v1'), DAMAGED);
       assert.equal(await codes(), 'POLICY_INVALID,POLICY_INVALID');
@@ -830,6 +950,93 @@ describe('admin resolver: presets, the release limit and change freeze windows',
       const reset = await invoke('resetPolicy');
       assert.deepEqual(reset.data.history[0].changes, [{ key: 'maxStaleDocDays', from: 7, to: 30 }]);
       assert.deepEqual(reset.data.blocking, ['maxUnfinishedIssues']);
+    });
+  });
+
+  describe('a storage record that is not an object (damaged storage)', () => {
+    const GARBAGE = ['garbage', '', 0, 7, true, false, [], [{ freezeWindows: [] }]];
+
+    test('it is not "nothing stored": both fail-closed keys block, and the other keys keep their strict defaults', async () => {
+      for (const record of GARBAGE) {
+        store.clear();
+        store.set('policy:v1', record);
+        const label = JSON.stringify(record);
+        assert.equal(await codes(), 'POLICY_INVALID,POLICY_INVALID', label);
+        const page = await invoke('getPolicy');
+        assert.equal(page.ok, true, label);
+        assert.deepEqual(page.data.blocking, ['freezeWindows', 'maxUnfinishedIssues'], label);
+        assert.deepEqual({ ...page.data.policy }, DEFAULTS, label);
+        const out = await getPolicyRules();
+        assert.deepEqual(out.blockingStoredKeys, ['freezeWindows', 'maxUnfinishedIssues'], label);
+        assert.equal(out.policy.failClosed, true, label);
+      }
+    });
+
+    test('it wins over a readable variable: what the variable says is not used for the two keys', async () => {
+      process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: [], maxUnfinishedIssues: 5, maxStaleDocDays: 14 });
+      store.set('policy:v1', 'garbage');
+      const page = await invoke('getPolicy');
+      assert.deepEqual(page.data.blocking, ['freezeWindows', 'maxUnfinishedIssues']);
+      assert.equal(page.data.policy.maxStaleDocDays, 14);
+    });
+
+    test('nothing stored still means the defaults', async () => {
+      for (const record of [undefined, null]) {
+        store.clear();
+        if (record === null) store.set('policy:v1', null);
+        assert.equal(await codes(), 'OK,RELEASE_SCOPE_NOT_CHECKED', String(record));
+        assert.deepEqual((await invoke('getPolicy')).data.blocking, [], String(record));
+      }
+      store.set('policy:v1', {});
+      assert.equal(await codes(), 'OK,RELEASE_SCOPE_NOT_CHECKED');
+    });
+
+    test('Save policy makes the record an object again and repairs the limit, with a record; the windows wait for the clear', async () => {
+      store.set('policy:v1', 'garbage');
+      const saved = await invoke('savePolicy', { policy: form({ maxUnfinishedIssues: '3' }) });
+      assert.equal(saved.ok, true, JSON.stringify(saved));
+      assert.equal(typeof store.get('policy:v1'), 'object');
+      assert.equal(store.get('policy:v1').maxUnfinishedIssues, 3);
+      assert.deepEqual(saved.data.blocking, ['freezeWindows']);
+      assert.equal(await codes(), 'POLICY_INVALID,RELEASE_SCOPE_NOT_CHECKED');
+      assert.deepEqual(saved.data.history[0].changes, [{ key: 'maxUnfinishedIssues', change: 'invalid-replaced', was: 'text', to: 3 }]);
+      await tick();
+      const cleared = await clearInvalid();
+      assert.equal(cleared.ok, true);
+      assert.deepEqual(cleared.data.blocking, []);
+      assert.deepEqual(cleared.data.history[0].changes, [WINDOWS_CLEARED]);
+      assert.equal(await codes(), 'OK,RELEASE_SCOPE_NOT_CHECKED');
+      assert.ok(!JSON.stringify(cleared.data.history).includes('garbage'));
+    });
+
+    test('the clear alone repairs only the windows: the limit keeps blocking until it is saved', async () => {
+      store.set('policy:v1', ['garbage']);
+      const cleared = await clearInvalid();
+      assert.equal(cleared.ok, true);
+      assert.deepEqual(cleared.data.blocking, ['maxUnfinishedIssues']);
+      assert.deepEqual(cleared.data.history[0].changes, [WINDOWS_CLEARED]);
+      assert.equal(await codes(), 'OK,POLICY_INVALID');
+    });
+
+    test('Reset repairs it in one step and records both keys', async () => {
+      store.set('policy:v1', 'garbage');
+      const reset = await invoke('resetPolicy');
+      assert.equal(reset.ok, true);
+      assert.equal(store.has('policy:v1'), false);
+      assert.deepEqual(reset.data.blocking, []);
+      assert.equal(reset.data.history[0].action, 'reset');
+      assert.deepEqual(reset.data.history[0].changes, [WINDOWS_CLEARED, LIMIT_REPLACED]);
+      assert.equal(await codes(), 'OK,RELEASE_SCOPE_NOT_CHECKED');
+    });
+
+    test('if the record of the repair cannot be written, the damaged record stays and keeps blocking', async () => {
+      store.set('policy:v1', 'garbage');
+      failSetOn = 'policy-history:v1:';
+      assert.equal((await invoke('savePolicy', { policy: form() })).ok, false);
+      assert.equal((await invoke('resetPolicy')).ok, false);
+      assert.equal((await clearInvalid()).ok, false);
+      assert.equal(store.get('policy:v1'), 'garbage');
+      assert.equal(await codes(), 'POLICY_INVALID,POLICY_INVALID');
     });
   });
 

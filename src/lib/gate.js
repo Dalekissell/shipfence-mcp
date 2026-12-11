@@ -9,7 +9,7 @@ import { evaluateGate, buildOverride, coverageFor, overrideRefusal, releaseName 
 import { normalizePolicy } from '../policy/defaults.js';
 import { parseGateInput, gateTarget } from '../policy/inputs.js';
 import { overrideAuditAdf } from '../policy/audit.js';
-import { loadStoredPolicy, policyVariableUnreadable, loadOverrides, saveOverride } from './store.js';
+import { loadPolicyLayers, loadOverrides, saveOverride } from './store.js';
 import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks, postIssueComment } from './sources.js';
 
 export class ForbiddenError extends Error {
@@ -84,12 +84,18 @@ async function resolveScope(rawInput, reader) {
 export async function runGate(rawInput, { reader, now = new Date(), excludeIssueKey = null }) {
   const { scope, notes, release } = await resolveScope(rawInput, reader);
   const target = gateTarget(scope);
-  const storedPolicy = await loadStoredPolicy();
-  if (policyVariableUnreadable()) {
+  const { raw: storedPolicy, variableUnreadable, storageUnreadable } = await loadPolicyLayers();
+  const blockUntil = 'Change freezes and the unfinished-work limit block';
+  if (variableUnreadable) {
     notes.push({
       rule: 'POLICY_CONFIG',
-      message:
-        'The SHIPFENCE_POLICY variable could not be read: it is not a JSON object. Nothing in it is applied. Change freezes and the unfinished-work limit block unless a saved policy sets them.',
+      message: `The SHIPFENCE_POLICY variable could not be read: it is not a JSON object. Nothing in it is applied. ${blockUntil} unless a saved policy sets them.`,
+    });
+  }
+  if (storageUnreadable) {
+    notes.push({
+      rule: 'POLICY_CONFIG',
+      message: `The stored policy could not be read: the storage record is damaged. Nothing in it is applied. ${blockUntil} until a Jira admin repairs it on the ShipFence policy page.`,
     });
   }
   const { policy } = normalizePolicy(storedPolicy);

@@ -55,6 +55,8 @@ resolver.define(
 
 // One change freeze window is added, edited or deleted per call, from its own tab. The
 // change is applied to the windows as stored at that moment. Ids are made on the server.
+// `clear-invalid` is the one other operation: the explicit repair for stored windows that
+// cannot be read, accepted only then.
 resolver.define(
   'saveFreezeWindows',
   adminOnly(async ({ payload, context }) => {

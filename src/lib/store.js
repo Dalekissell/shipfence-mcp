@@ -5,7 +5,7 @@ import { kvs, WhereConditions } from '@forge/kvs';
 import { normalizePolicy, FAIL_CLOSED_KEYS } from '../policy/defaults.js';
 import { pruneOverrides } from '../policy/engine.js';
 import { randomUUID } from 'node:crypto';
-import { validatePolicy, diffPolicy, applyWindowOperation, historyKey, sortHistory, HISTORY_SHOWN } from '../policy/admin.js';
+import { PolicyError, validatePolicy, diffPolicy, applyWindowOperation, isClearInvalid, historyKey, sortHistory, HISTORY_SHOWN } from '../policy/admin.js';
 
 const POLICY_KEY = 'policy:v1';
 const POLICY_HISTORY_PREFIX = 'policy-history:v1:';
@@ -20,39 +20,59 @@ const keyPart = (s) => String(s).toUpperCase().replace(/[^A-Z0-9:._-]/g, '-');
 // Policy layers, lowest to highest: built-in defaults, the SHIPFENCE_POLICY Forge
 // variable (JSON, set with `forge variables set`), then the policy saved in app storage.
 //
-// A variable that is set but is not a JSON object cannot simply be ignored: a freeze window
-// or a release limit written in it would be switched off without notice. The two fail-closed
-// keys are given a value that can never be valid, so their rules block with POLICY_INVALID
-// until the variable is corrected or a policy is saved. Every other key falls back to its
-// default, which is the strict value.
+// A layer that is there but cannot be read cannot simply be ignored: a freeze window or a
+// release limit written in it would be switched off without notice. That is a variable that
+// is set but is not a JSON object, or a storage record that is not an object (damaged
+// storage). For such a layer the two fail-closed keys are given a value that can never be
+// valid, so their rules block with POLICY_INVALID until it is repaired. Every other key
+// falls back to its default, which is the strict value. No variable, or nothing stored, is
+// not an unreadable layer: the layer is empty.
 const UNREADABLE_VARIABLE = 'unreadable SHIPFENCE_POLICY variable';
+const UNREADABLE_STORAGE = 'unreadable stored policy';
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const unreadableLayer = (marker) => Object.fromEntries(FAIL_CLOSED_KEYS.map((key) => [key, marker]));
 
 function envState() {
   const raw = process.env.SHIPFENCE_POLICY;
-  if (!raw) return { policy: {}, unreadable: false };
+  if (!raw) return { layer: {}, unreadable: false };
   try {
     const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { policy: parsed, unreadable: false };
+    if (isPlainObject(parsed)) return { layer: parsed, unreadable: false };
   } catch {
     // Not JSON: handled below, the same as JSON that is not an object.
   }
-  return { policy: Object.fromEntries(FAIL_CLOSED_KEYS.map((key) => [key, UNREADABLE_VARIABLE])), unreadable: true };
+  return { layer: unreadableLayer(UNREADABLE_VARIABLE), unreadable: true };
 }
 
-function envPolicy() {
-  const { policy, unreadable } = envState();
-  // The value itself is never logged.
-  if (unreadable) console.warn('SHIPFENCE_POLICY is not a JSON object; change freezes and the release limit block until it is corrected');
-  return policy;
+function storedState(record) {
+  if (record === undefined || record === null) return { layer: {}, unreadable: false };
+  if (isPlainObject(record)) return { layer: record, unreadable: false };
+  return { layer: unreadableLayer(UNREADABLE_STORAGE), unreadable: true };
 }
 
-/** True when the SHIPFENCE_POLICY variable is set but could not be read as a JSON object. */
-export const policyVariableUnreadable = () => envState().unreadable;
+/**
+ * The policy layers as they are right now. `raw` is the policy as configured (may be
+ * partial or invalid; the engine normalises it). `stored` is the storage layer on its own:
+ * what a save writes back when it must leave a key exactly as it is.
+ */
+export async function loadPolicyLayers() {
+  const env = envState();
+  const stored = storedState(await kvs.get(POLICY_KEY));
+  // The values themselves are never logged.
+  if (env.unreadable) console.warn('SHIPFENCE_POLICY is not a JSON object; change freezes and the release limit block until it is corrected');
+  if (stored.unreadable) console.warn('the stored policy is not an object; change freezes and the release limit block until it is repaired');
+  return {
+    raw: { ...env.layer, ...stored.layer },
+    env: env.layer,
+    stored: stored.layer,
+    variableUnreadable: env.unreadable,
+    storageUnreadable: stored.unreadable,
+  };
+}
 
 /** The policy as configured (may be partial or invalid); the engine normalises it. */
 export async function loadStoredPolicy() {
-  const stored = (await kvs.get(POLICY_KEY)) ?? {};
-  return { ...envPolicy(), ...stored };
+  return (await loadPolicyLayers()).raw;
 }
 
 async function queryAll(prefix, maxPages = MAX_PAGES) {
@@ -92,41 +112,78 @@ async function recordPolicyChange(raw, after, { by, now, action, stillInvalid = 
   return changes;
 }
 
-// Strict: any invalid value rejects the write (PolicyError). The change is written to the
-// history first, so a policy change is never unrecorded.
-async function writePolicy(raw, candidate, { by, now, replaced = null }) {
-  const clean = validatePolicy(candidate);
-  const changes = await recordPolicyChange(raw, clean, { by, now, action: 'save', replaced });
-  await kvs.set(POLICY_KEY, clean);
-  return { policy: clean, changes };
+/**
+ * Replace the storage record (`record`), or remove it (`null`). What the gate will use
+ * afterwards is worked out from the new record, so the history says exactly what changed,
+ * and a value that is still invalid afterwards is never reported as replaced. The change
+ * is written to the history first, so a policy change is never unrecorded.
+ */
+async function commit(layers, record, { by, now, action, replaced = null }) {
+  const { policy: after, invalid: stillInvalid } = normalizePolicy({ ...layers.env, ...(record ?? {}) });
+  const changes = await recordPolicyChange(layers.raw, after, { by, now, action, stillInvalid, replaced });
+  if (record === null) await kvs.delete(POLICY_KEY);
+  else await kvs.set(POLICY_KEY, record);
+  return { policy: after, changes };
 }
 
 /**
- * Replace the stored policy, except the change freeze windows. Windows change only through
- * saveFreezeWindows and resetPolicy: a `freezeWindows` in the candidate is ignored and the
- * windows are taken from storage at this moment, so a page loaded before another admin
- * added a window can never delete it. A stored window list that is not valid holds no
- * window the gate can use; it is replaced by an empty list, and that is recorded.
+ * Replace the stored policy, except the change freeze windows. Strict: any invalid value
+ * in the candidate rejects the save (PolicyError).
+ *
+ * Windows change only through saveFreezeWindows and resetPolicy. A `freezeWindows` in the
+ * candidate is ignored and the windows are taken from storage at this moment, so a page
+ * loaded before another admin added a window can never delete it.
+ *
+ * That holds when the stored windows are not valid too. This save does not repair them: it
+ * leaves the storage layer's `freezeWindows` exactly as it is, so the gate keeps blocking
+ * with POLICY_INVALID. Clearing them is its own recorded action (`clear-invalid` on
+ * saveFreezeWindows, or a reset), never a side effect of saving something else. A setting
+ * that is on the saved form, such as `maxUnfinishedIssues`, is different: saving a valid
+ * value over an invalid one is what the admin asked for, and it is recorded.
  */
 export async function savePolicy(candidate, { by, now = new Date() } = {}) {
-  const raw = await loadStoredPolicy();
-  const { policy: stored } = normalizePolicy(raw);
-  const settings = candidate && typeof candidate === 'object' && !Array.isArray(candidate) ? candidate : {};
-  return writePolicy(raw, { ...settings, freezeWindows: stored.freezeWindows }, { by, now });
+  const layers = await loadPolicyLayers();
+  const { policy: current, invalid } = normalizePolicy(layers.raw);
+  const settings = isPlainObject(candidate) ? candidate : {};
+  const clean = validatePolicy({ ...settings, freezeWindows: current.freezeWindows });
+  if (!invalid.includes('freezeWindows')) return commit(layers, clean, { by, now, action: 'save' });
+
+  const { freezeWindows: _placeholder, ...record } = clean;
+  if (Object.hasOwn(layers.stored, 'freezeWindows')) record.freezeWindows = layers.stored.freezeWindows;
+  return commit(layers, record, { by, now, action: 'save' });
 }
 
 /**
- * Apply one change to the freeze windows (add one, edit one by id, delete one by id) and
- * change nothing else. The change is applied to the windows as stored at this moment, not
- * to a list the page sent. The rest of the candidate is the policy exactly as configured,
- * not a normalised copy, so this save can never quietly replace another invalid stored
- * value with its default: strict validation rejects the save and names that setting instead.
+ * Apply one change to the freeze windows and change nothing else: add one, edit one by id,
+ * delete one by id, or `clear-invalid`.
+ *
+ * Add, edit and delete are applied to the windows as stored at this moment, not to a list
+ * the page sent. The rest of the candidate is the policy exactly as configured, not a
+ * normalised copy, so this save can never quietly replace another invalid stored value with
+ * its default: strict validation rejects the save and names that setting instead. They are
+ * refused while the stored windows are not valid: adding a window must not make an
+ * unreadable list disappear.
+ *
+ * `clear-invalid` is the explicit repair for stored windows that are not valid. It is
+ * accepted only then, sets them to an empty list and is recorded. It touches no other key
+ * of the storage layer, so another invalid value stays as it is and keeps blocking.
  */
 export async function saveFreezeWindows(operation, { by, now = new Date() } = {}) {
-  const raw = await loadStoredPolicy();
-  const { policy: stored } = normalizePolicy(raw);
-  const { windows, replaced } = applyWindowOperation(stored.freezeWindows, operation, now);
-  return writePolicy(raw, { ...raw, freezeWindows: windows }, { by, now, replaced });
+  const layers = await loadPolicyLayers();
+  const { policy: current, invalid } = normalizePolicy(layers.raw);
+  const windowsInvalid = invalid.includes('freezeWindows');
+
+  if (isClearInvalid(operation)) {
+    if (!windowsInvalid) {
+      throw new PolicyError('The stored change freezes are valid, so there is nothing to clear. Delete a window, or use Reset to defaults.', ['freezeWindows']);
+    }
+    return commit(layers, { ...layers.stored, freezeWindows: [] }, { by, now, action: 'clear-invalid' });
+  }
+  if (windowsInvalid) {
+    throw new PolicyError('The stored change freezes cannot be read, so every gate is blocked. Clear them on the Change freezes tab first.', ['freezeWindows']);
+  }
+  const { windows, replaced } = applyWindowOperation(current.freezeWindows, operation, now);
+  return commit(layers, validatePolicy({ ...layers.raw, freezeWindows: windows }), { by, now, action: 'save', replaced });
 }
 
 /**
@@ -134,11 +191,7 @@ export async function saveFreezeWindows(operation, { by, now = new Date() } = {}
  * This is the one action that clears every stored freeze window.
  */
 export async function resetPolicy({ by, now = new Date() } = {}) {
-  const raw = await loadStoredPolicy();
-  const { policy: after, invalid: stillInvalid } = normalizePolicy(envPolicy());
-  const changes = await recordPolicyChange(raw, after, { by, now, action: 'reset', stillInvalid });
-  await kvs.delete(POLICY_KEY);
-  return { policy: after, changes };
+  return commit(await loadPolicyLayers(), null, { by, now, action: 'reset' });
 }
 
 export async function loadOverrides(target, now) {

@@ -166,6 +166,12 @@ export function newWindowId(window, now, taken = []) {
   return id;
 }
 
+/**
+ * `{ op: 'clear-invalid' }`: the explicit repair for stored freeze windows that are not
+ * valid. Whether it is allowed is decided where the stored value is known (lib/store.js).
+ */
+export const isClearInvalid = (operation) => isPlainObject(operation) && operation.op === 'clear-invalid';
+
 const WINDOW_FIELDS = Object.freeze(['name', 'from', 'to']);
 export const WINDOW_OPERATIONS = Object.freeze(['add', 'edit', 'delete']);
 const windowError = (message) => new PolicyError(message, ['freezeWindows']);

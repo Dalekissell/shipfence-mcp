@@ -158,7 +158,7 @@ async function call(name, payload) {
   }
 }
 
-function Field({ field, value, invalid, onChange }) {
+function Field({ field, value, invalid, storedInvalid, onChange }) {
   const id = `sf-${field.key}`;
   if (field.type === 'toggle') {
     return (
@@ -180,10 +180,16 @@ function Field({ field, value, invalid, onChange }) {
         type={isNumber ? 'number' : 'text'}
         width={isNumber ? 'small' : 'xlarge'}
         value={value ?? ''}
-        isInvalid={invalid}
+        isInvalid={invalid || storedInvalid}
         onChange={(e) => onChange(field.key, e.target.value)}
       />
       {invalid && <ErrorMessage>{field.error}</ErrorMessage>}
+      {storedInvalid && (
+        <ErrorMessage>
+          The stored value for this setting was not valid, so every gate is blocked. Save policy replaces it with what this field
+          shows, and the change is recorded.
+        </ErrorMessage>
+      )}
       {field.help && <HelperMessage>{field.help}</HelperMessage>}
     </Stack>
   );
@@ -311,16 +317,18 @@ function WindowModal({ draft, errors, error, busy, onChange, onSave, onClose }) 
   );
 }
 
-function FreezeTab({ windows, onSaved }) {
+function FreezeTab({ windows, unreadable, onSaved }) {
   const [draft, setDraft] = useState(null);
   const [errors, setErrors] = useState({});
   const [deleting, setDeleting] = useState(null);
+  const [clearing, setClearing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
 
   const close = () => {
     setDraft(null);
     setDeleting(null);
+    setClearing(false);
     setErrors({});
     setError(null);
   };
@@ -353,6 +361,45 @@ function FreezeTab({ windows, onSaved }) {
     return send(operation, `Freeze window ${read.window.name} saved. It applies to the next gate run.`);
   };
   const remove = () => send({ op: 'delete', id: deleting.id }, `Freeze window ${deleting.name} deleted.`);
+  const clear = () => send({ op: 'clear-invalid' }, 'Change freezes cleared. Gates no longer block for this reason. Add the windows you need again.');
+
+  // The stored value is not a list of windows the app can read. There is nothing to list or
+  // edit, and saving the Policy tab does not change it. Clearing is the one thing offered.
+  if (unreadable) {
+    return (
+      <Stack space="space.200">
+        <SectionMessage appearance="error" title="The stored change freezes cannot be read">
+          <Stack space="space.100">
+            <Text>
+              Every gate on this site is blocked until this is fixed. An override cannot cover it. Save policy does not change
+              the stored change freezes.
+            </Text>
+            <Text>
+              Clear them to stop the block, then add the windows you need again. Clearing is recorded in the change history.
+            </Text>
+          </Stack>
+        </SectionMessage>
+        <Inline>
+          <Button appearance="danger" onClick={() => setClearing(true)}>
+            Clear change freezes
+          </Button>
+        </Inline>
+        <ModalTransition>
+          {clearing && (
+            <Confirm
+              title="Clear all change freezes?"
+              body="All change freezes will be removed. The stored value cannot be read, so no window in it can be kept. Gates stop blocking for this reason. The change is recorded."
+              action="Clear change freezes"
+              busy={busy}
+              error={error}
+              onConfirm={clear}
+              onClose={close}
+            />
+          )}
+        </ModalTransition>
+      </Stack>
+    );
+  }
 
   const now = Date.now();
   const full = windows.length >= LIMITS.freezeWindows;
@@ -551,6 +598,7 @@ function App() {
   const preset = detectPreset(candidate);
   const unsaved = JSON.stringify(candidate) !== JSON.stringify(state.policy);
   const blocking = state.blocking || [];
+  const windowsUnreadable = blocking.includes('freezeWindows');
   const defaulted = state.invalid.filter((key) => !blocking.includes(key));
 
   const onChange = (key, value) => setForm((f) => ({ ...f, [key]: value }));
@@ -587,11 +635,21 @@ function App() {
       </Text>
       {blocking.length > 0 && (
         <SectionMessage appearance="error" title="A stored value is not valid, so gates are blocked">
-          <Text>
-            Every gate blocks until this is corrected: {blocking.map(labelOf).join(', ')}. An override cannot cover it. Save
-            policy replaces the stored value with what this page shows, and the change history records that an invalid value
-            was replaced.
-          </Text>
+          <Stack space="space.100">
+            <Text>Every gate blocks until this is corrected: {blocking.map(labelOf).join(', ')}. An override cannot cover it.</Text>
+            {windowsUnreadable && (
+              <Text>
+                The stored change freezes cannot be read. Save policy does not change them. Clear them on the Change freezes
+                tab, or use Reset to defaults. Either is recorded.
+              </Text>
+            )}
+            {blocking.includes('maxUnfinishedIssues') && (
+              <Text>
+                The stored unfinished-work limit is not valid. On the Policy tab, enter a valid value or leave the field empty,
+                then save. The field is marked. The change history records that an invalid value was replaced.
+              </Text>
+            )}
+          </Stack>
         </SectionMessage>
       )}
       {defaulted.length > 0 && (
@@ -630,7 +688,7 @@ function App() {
                       {section.title}
                     </Heading>
                     {section.fields.map((field) => (
-                      <Field key={field.key} field={field} value={form[field.key]} invalid={invalid.includes(field.key)} onChange={onChange} />
+                      <Field key={field.key} field={field} value={form[field.key]} invalid={invalid.includes(field.key)} storedInvalid={blocking.includes(field.key)} onChange={onChange} />
                     ))}
                   </Stack>
                 </Box>
@@ -653,7 +711,7 @@ function App() {
         </TabPanel>
         <TabPanel>
           <Box paddingBlockStart="space.200">
-            <FreezeTab windows={state.policy.freezeWindows} onSaved={onWindowsSaved} />
+            <FreezeTab windows={state.policy.freezeWindows} unreadable={windowsUnreadable} onSaved={onWindowsSaved} />
           </Box>
         </TabPanel>
         <TabPanel>

@@ -108,6 +108,35 @@ describe('admin page', () => {
     assert.match(admin, /c\.change === 'invalid-replaced'/);
     assert.match(admin, /an invalid stored value \(\$\{c\.was\}\) was replaced with/);
   });
+  test('stored change freezes that cannot be read: an error state, one button to clear them, and a confirmation that says all are removed', () => {
+    assert.match(admin, /<FreezeTab windows=\{state\.policy\.freezeWindows\} unreadable=\{windowsUnreadable\}/);
+    assert.match(admin, /const windowsUnreadable = blocking\.includes\('freezeWindows'\);/);
+    const state = /if \(unreadable\) \{[\s\S]*?\n {2}\}\n/.exec(admin)[0];
+    assert.match(state, /<SectionMessage appearance="error" title="The stored change freezes cannot be read">/);
+    assert.match(state, /Every gate on this site is blocked until this is fixed\./);
+    assert.match(state, /Save policy does not change\s+the stored change freezes\./);
+    assert.equal(state.split('<Button').length - 1, 1);
+    assert.match(state, /onClick=\{\(\) => setClearing\(true\)\}>\s+Clear change freezes/);
+    assert.match(state, /title="Clear all change freezes\?"/);
+    assert.match(state, /body="All change freezes will be removed\./);
+    assert.match(state, /onConfirm=\{clear\}/);
+    // No table, no add, edit or delete in that state; the clear is one operation and nothing else.
+    for (const absent of ['DynamicTable', 'openAdd', 'openEdit', 'setDeleting(w)']) assert.ok(!state.includes(absent), absent);
+    assert.match(admin, /const clear = \(\) => send\(\{ op: 'clear-invalid' \}/);
+  });
+  test('the page says on every tab why gates are blocked, and how each invalid value is repaired', () => {
+    const banner = /\{blocking\.length > 0 && \([\s\S]*?<\/SectionMessage>/.exec(admin)[0];
+    assert.ok(admin.indexOf(banner) < admin.indexOf('<Tabs id="sf-admin-tabs">')); // above the tabs, so the Policy tab shows it too
+    assert.match(banner, /title="A stored value is not valid, so gates are blocked"/);
+    assert.match(banner, /The stored change freezes cannot be read\. Save policy does not change them\. Clear them on the Change freezes\s+tab, or use Reset to defaults\./);
+    assert.match(banner, /The stored unfinished-work limit is not valid\./);
+    assert.ok(!banner.includes('replaces the stored value with what this page shows'));
+  });
+  test('a field whose stored value was invalid and blocking is marked on the form', () => {
+    assert.match(admin, /storedInvalid=\{blocking\.includes\(field\.key\)\}/);
+    assert.match(admin, /isInvalid=\{invalid \|\| storedInvalid\}/);
+    assert.match(admin, /\{storedInvalid && \(\s+<ErrorMessage>\s+The stored value for this setting was not valid, so every gate is blocked\./);
+  });
   test('every policy setting has a field or its own tab, so a save never drops one', async () => {
     const { DEFAULT_POLICY } = await import('../src/policy/defaults.js');
     const fields = [...admin.matchAll(/\bkey: '([A-Za-z0-9]+)',\s+type: '/g)].map((m) => m[1]);
