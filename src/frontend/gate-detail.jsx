@@ -80,13 +80,13 @@ const EVIDENCE_MAX = 50;
 const HISTORY_ROWS = 5;
 
 // One bold block per screen. Each bold background is paired with the text token made for it.
-const SLAB = {
+export const SLAB = {
   blocked: { bg: 'color.background.danger.bold', heading: 'color.text.inverse', text: 'color.text.inverse', icon: 'color.icon.inverse', bar: 'inverse', glyph: 'cross-circle' },
   warn: { bg: 'color.background.warning.bold', heading: 'color.text.warning.inverse', text: 'color.text.warning.inverse', icon: 'color.icon.warning.inverse', bar: 'default', glyph: 'warning' },
   clear: { bg: 'color.background.success.bold', heading: 'color.text.inverse', text: 'color.text.inverse', icon: 'color.icon.inverse', bar: 'inverse', glyph: 'check-circle' },
   overridden: { bg: 'color.background.discovery.bold', heading: 'color.text.inverse', text: 'color.text.inverse', icon: 'color.icon.inverse', bar: 'inverse', glyph: 'lock-unlocked' },
 };
-const VERDICT_LOZENGE = { blocked: 'removed', warn: 'moved', clear: 'success', overridden: 'discovery' };
+export const VERDICT_LOZENGE = { blocked: 'removed', warn: 'moved', clear: 'success', overridden: 'discovery' };
 
 const slab = xcss({ padding: 'space.200', borderRadius: 'radius.medium' });
 const cardBase = { padding: 'space.150', borderRadius: 'radius.small', borderStyle: 'solid', borderWidth: 'border.width' };
@@ -128,7 +128,9 @@ const Subtle = ({ children }) => (
 // ---------------------------------------------------------------------------
 // Verdict slab
 // ---------------------------------------------------------------------------
-function VerdictSlab({ gate, now }) {
+// `headingLevel` is `h2` on the issue panel. A screen that puts the slab under a heading of
+// its own passes `h3`.
+export function VerdictSlab({ gate, now, headingLevel = 'h2' }) {
   const view = verdictView({ verdict: gate.verdict, overridden: Boolean(gate.override) });
   const tok = SLAB[view.key];
   return (
@@ -137,7 +139,7 @@ function VerdictSlab({ gate, now }) {
         <Inline spread="space-between" alignBlock="center" shouldWrap space="space.100">
           <Inline space="space.100" alignBlock="center">
             <Icon glyph={tok.glyph} label={view.title} color={tok.icon} />
-            <Heading size="large" as="h2" color={tok.heading}>
+            <Heading size="large" as={headingLevel} color={tok.heading}>
               {view.title}
             </Heading>
           </Inline>
@@ -158,13 +160,13 @@ function VerdictSlab({ gate, now }) {
   );
 }
 
-function LoadingSlab() {
+function LoadingSlab({ headingLevel = 'h2' }) {
   return (
     <Box xcss={slab} backgroundColor="color.background.neutral">
       <Stack space="space.100">
         <Inline space="space.100" alignBlock="center">
           <Spinner size="medium" label="Checking release gate" />
-          <Heading size="large" as="h2">
+          <Heading size="large" as={headingLevel}>
             Checking
           </Heading>
         </Inline>
@@ -176,14 +178,14 @@ function LoadingSlab() {
 }
 
 // A gate that could not run is shown as blocked: no answer is not a pass.
-function ErrorSlab({ error }) {
+export function ErrorSlab({ error, headingLevel = 'h2' }) {
   const tok = SLAB.blocked;
   return (
     <Box xcss={slab} backgroundColor={tok.bg}>
       <Stack space="space.100">
         <Inline space="space.100" alignBlock="center">
           <Icon glyph={tok.glyph} label="BLOCKED" color={tok.icon} />
-          <Heading size="large" as="h2" color={tok.heading}>
+          <Heading size="large" as={headingLevel} color={tok.heading}>
             BLOCKED
           </Heading>
         </Inline>
@@ -462,9 +464,9 @@ function GateHistory({ history, now }) {
 const RECEIPT_HELP =
   'Fingerprint of the stored gate record: this verdict, its evidence and the policy. It stays the same until something changes. Paste it into a change ticket to show which check was run.';
 
-function Receipt({ gate, now }) {
+function Receipt({ gate, now, receiptNote }) {
   if (notRecorded(gate)) {
-    return <Subtle>No receipt: this run was not recorded. The verdict is not affected.</Subtle>;
+    return <Subtle>{receiptNote || 'No receipt: this run was not recorded. The verdict is not affected.'}</Subtle>;
   }
   return (
     <Stack space="space.050">
@@ -484,8 +486,10 @@ function Receipt({ gate, now }) {
   );
 }
 
-function PanelFooter({ gate, running, onRun, onOpenOverride, canRecord, now }) {
+function PanelFooter({ gate, running, onRun, onOpenOverride, canRecord, now, overrideNote, receiptNote }) {
   const action = overrideAction(gate);
+  // A screen that can never record an override says why in its own words.
+  const note = overrideNote === undefined ? action.note : overrideNote;
   const ended = Boolean(gate.override) && countdown(gate.override, now).ended;
   return (
     <Stack space="space.100">
@@ -503,11 +507,11 @@ function PanelFooter({ gate, running, onRun, onOpenOverride, canRecord, now }) {
         )}
       </Inline>
       {running && <Subtle>Checking again.</Subtle>}
-      {action.note && <Subtle>{action.note}</Subtle>}
+      {note && <Subtle>{note}</Subtle>}
       <Subtle>
         Checked {relativeTime(gate.evaluatedAt, now)} ({utcTime(gate.evaluatedAt)}). Fixed rules, no AI in the verdict.
       </Subtle>
-      <Receipt gate={gate} now={now} />
+      <Receipt gate={gate} now={now} receiptNote={receiptNote} />
     </Stack>
   );
 }
@@ -605,8 +609,13 @@ function OverrideModal({ gate, onSubmit, onClose }) {
  * viewer may not see it. `history` is `{ status, data }`, or left out for a screen with no
  * history tab. `onRun` and `onRecordOverride` are optional: without them the screen is
  * read-only. `onRecordOverride(form)` resolves to `{ ok, error }`.
+ *
+ * `headingLevel` is the level of the verdict heading (`h2` unless the screen has a heading
+ * above it). `overrideNote` replaces the line that explains a missing override button, for a
+ * screen that never offers one; null shows no line. `receiptNote` replaces the line shown
+ * when a run has no receipt.
  */
-export function GateDetail({ gate, error, errorCode, running = false, history, onRun, onRecordOverride }) {
+export function GateDetail({ gate, error, errorCode, running = false, history, onRun, onRecordOverride, headingLevel = 'h2', overrideNote, receiptNote }) {
   const [now, setNow] = useState(() => Date.now());
   const [overrideOpen, setOverrideOpen] = useState(false);
 
@@ -638,11 +647,11 @@ export function GateDetail({ gate, error, errorCode, running = false, history, o
       </SectionMessage>
     );
   }
-  if (!gate && !error) return <LoadingSlab />;
+  if (!gate && !error) return <LoadingSlab headingLevel={headingLevel} />;
   if (error) {
     return (
       <Stack space="space.150">
-        <ErrorSlab error={error} />
+        <ErrorSlab error={error} headingLevel={headingLevel} />
         {onRun && (
           <Inline>
             <LoadingButton appearance="primary" onClick={onRun} isLoading={running}>
@@ -662,7 +671,7 @@ export function GateDetail({ gate, error, errorCode, running = false, history, o
 
   return (
     <Stack space="space.150">
-      <VerdictSlab gate={gate} now={now} />
+      <VerdictSlab gate={gate} now={now} headingLevel={headingLevel} />
       <ScopeLine scope={gate.scope} />
       <Notices gate={gate} />
       {gate.override && <OverrideStrip gate={gate} now={now} />}
@@ -686,7 +695,16 @@ export function GateDetail({ gate, error, errorCode, running = false, history, o
           </TabPanel>
         </Tabs>
       )}
-      <PanelFooter gate={gate} running={running} onRun={onRun} onOpenOverride={() => setOverrideOpen(true)} canRecord={typeof onRecordOverride === 'function'} now={now} />
+      <PanelFooter
+        gate={gate}
+        running={running}
+        onRun={onRun}
+        onOpenOverride={() => setOverrideOpen(true)}
+        canRecord={typeof onRecordOverride === 'function'}
+        now={now}
+        overrideNote={overrideNote}
+        receiptNote={receiptNote}
+      />
       <ModalTransition>{overrideOpen && <OverrideModal gate={gate} onSubmit={submitOverride} onClose={() => setOverrideOpen(false)} />}</ModalTransition>
     </Stack>
   );

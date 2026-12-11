@@ -14,6 +14,13 @@ modules:
       render: native
       resolver:
         function: admin-resolver
+  jira:projectPage:
+    - key: shipfence-board
+      title: Release gates
+      resource: board-ui
+      render: native
+      resolver:
+        function: board-resolver
   rovo:agent:
     - key: shipfence-agent
       name: ShipFence
@@ -128,11 +135,15 @@ modules:
       handler: mcp/actions.recordGateOverride
     - key: validate-transition-fn
       handler: workflow/validator.validate
+    - key: board-resolver
+      handler: resolvers/board.handler
 resources:
   - key: panel-ui
     path: src/frontend/index.jsx
   - key: admin-ui
     path: src/frontend/admin.jsx
+  - key: board-ui
+    path: src/frontend/board.jsx
 # Atlassian's docs say an `app.rovo` block (tag, description, keywords) becomes required
 # with rovo:mcp from 2027-01-05. No published @forge/cli accepts it yet (checked 16.1.0 on
 # 2026-12-10: "app should NOT have additional property 'rovo'"). Add it when the CLI does.

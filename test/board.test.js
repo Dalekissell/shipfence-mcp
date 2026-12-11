@@ -1,0 +1,812 @@
+// The release board: which versions it lists, how it reads them, who may see it and what it
+// returns. Pure helpers first, then `runGatesForReleases` and the board resolver against a
+// fake Atlassian site. @forge/kvs and @forge/api are mocked; the engine, the query builders,
+// the fetchers and the real @forge/resolver are used as shipped.
+import { test, describe, mock, beforeEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+
+import { blockerJql, isVersionId } from '../src/policy/inputs.js';
+import { evaluateGate } from '../src/policy/engine.js';
+import {
+  MAX_VERSIONS,
+  CONCURRENCY,
+  ROW_ERROR,
+  BOARD_OVERRIDE_NOTE,
+  selectVersions,
+  boardGate,
+  boardResponse,
+  rowName,
+  rowView,
+  sortRows,
+  summaryCounts,
+  spotlight,
+  spotlightTitle,
+  dateLabel,
+  dueView,
+  truncationNote,
+  boardOverrideNote,
+} from '../src/policy/board.js';
+
+const RealResolver = createRequire(import.meta.url)('@forge/resolver').default;
+mock.module('@forge/resolver', { defaultExport: RealResolver });
+
+// ---------------------------------------------------------------------------
+// Fake storage
+// ---------------------------------------------------------------------------
+const store = new Map();
+let failQueryFor = null; // a key prefix whose query throws
+const clone = (v) => (v === undefined ? v : structuredClone(v));
+mock.module('@forge/kvs', {
+  namedExports: {
+    WhereConditions: { beginsWith: (v) => ({ beginsWith: v }) },
+    kvs: {
+      get: async (k) => clone(store.get(k)),
+      set: async (k, v) => void store.set(k, clone(v)),
+      delete: async (k) => void store.delete(k),
+      batchDelete: async (items) => {
+        for (const { key } of items) store.delete(key);
+      },
+      transact: () => {
+        const sets = [];
+        const t = {
+          set: (k, v) => (sets.push([k, clone(v)]), t),
+          execute: async () => {
+            for (const [k, v] of sets) store.set(k, v);
+          },
+        };
+        return t;
+      },
+      query: () => {
+        let prefix = '';
+        const q = {
+          where: (_f, c) => ((prefix = c.beginsWith), q),
+          limit: () => q,
+          cursor: () => q,
+          getMany: async () => {
+            if (failQueryFor && prefix.startsWith(failQueryFor)) throw new Error('storage down: query');
+            return { results: [...store.entries()].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value: clone(value) })) };
+          },
+        };
+        return q;
+      },
+    },
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Fake site
+// ---------------------------------------------------------------------------
+let site;
+const calls = [];
+let inFlight = 0;
+let maxInFlight = 0;
+const json = (status, body) => ({ ok: status < 400, status, json: async () => body });
+const never = new Promise(() => {});
+
+function fakeRequester(as) {
+  const pathOf = (r) => r.value_ ?? String(r);
+  return {
+    async requestJira(r, init = {}) {
+      const path = pathOf(r);
+      calls.push({ as, path, init });
+      if (site.hangPath && path.startsWith(site.hangPath)) return never;
+      if (path === '/rest/api/3/serverInfo') return json(200, { baseUrl: 'https://demo.atlassian.net' });
+      if (path === '/rest/api/3/issuetype') return json(200, site.issueTypes);
+      if (path.startsWith('/rest/api/3/mypermissions')) {
+        if (site.myPermissionsDown) return json(500, {});
+        return json(200, site.myPermissionsReply ?? { permissions: { BROWSE_PROJECTS: { havePermission: site.canBrowse } } });
+      }
+      const versions = /^\/rest\/api\/3\/project\/([^/]+)\/versions$/.exec(path);
+      if (versions) {
+        if (site.versionsStatus) return json(site.versionsStatus, { errorMessages: ['versions body'] });
+        return json(200, site.versionsReply ?? site.versions);
+      }
+      if (path === '/rest/api/3/search/jql') {
+        const { jql } = JSON.parse(init.body);
+        if (/^(project in .* AND )?issuetype in/.test(jql)) {
+          return site.incidentsDown ? json(500, {}) : json(200, { issues: site.incidents, isLast: true });
+        }
+        const byId = / AND fixVersion = (\d+) /.exec(jql);
+        const byName = / AND fixVersion = "([^"]+)" /.exec(jql);
+        const id = byId ? byId[1] : byName ? String(site.versions.find((v) => v.name === byName[1])?.id) : 'project';
+        if (site.hang.includes(id)) return never;
+        if (site.slowSearch) {
+          inFlight += 1;
+          maxInFlight = Math.max(maxInFlight, inFlight);
+          await new Promise((resolve) => setImmediate(resolve));
+          inFlight -= 1;
+        }
+        if (site.searchThrows.includes(id)) throw new Error('socket hang up: secret-host');
+        if (site.searchDown.includes(id)) return json(503, { errorMessages: ['search body'] });
+        return json(200, { issues: site.issuesBy[id] || [], isLast: true });
+      }
+      return json(404, {});
+    },
+    async requestConfluence(r) {
+      calls.push({ as, path: pathOf(r) });
+      if (site.hangPath && pathOf(r).startsWith(site.hangPath)) return never;
+      if (site.confluenceDown) return json(401, {});
+      return json(200, { _links: { base: 'https://demo.atlassian.net/wiki' }, results: site.pages });
+    },
+  };
+}
+
+mock.module('@forge/api', {
+  defaultExport: { asApp: () => fakeRequester('app'), asUser: () => fakeRequester('user') },
+  namedExports: { route: (await import('@forge/api')).route },
+});
+
+const { handler: board } = await import('../src/resolvers/board.js');
+const { runGatesForReleases, runGate, VersionsUnavailableError } = await import('../src/lib/gate.js');
+const { fetchVersions, viewerCanBrowseProject } = await import('../src/lib/sources.js');
+const { savePolicy } = await import('../src/lib/store.js');
+const { normalizePolicy } = await import('../src/policy/defaults.js');
+
+const issue = (key, over = {}) => ({
+  key,
+  fields: { summary: `${key} summary`, priority: { name: 'Medium' }, labels: [], components: [], fixVersions: [], status: { statusCategory: { key: 'new' } }, ...over },
+});
+const blocker = (key, version, summary = `${key} summary`) => issue(key, { summary, labels: ['security-critical'], fixVersions: version ? [{ name: version }] : [] });
+const page = (title, lastModified) => ({ content: { id: '9001', type: 'page', title, _links: { webui: `/spaces/OPS/pages/9001/${title.replaceAll(' ', '+')}` } }, lastModified });
+const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString();
+const version = (id, name, over = {}) => ({ id: String(id), name, released: false, archived: false, ...over });
+const many = (n) => Array.from({ length: n }, (_, i) => version(20001 + i, `r${String(i + 1).padStart(2, '0')}`, { releaseDate: `2027-01-${String(i + 1).padStart(2, '0')}` }));
+
+const invoke = (payload, context = { extension: { project: { key: 'SHIP' } } }, accountId = 'acc-dev') =>
+  board({ call: { functionKey: 'listGates', payload }, context }, { principal: { accountId } });
+const run = (options = {}) => runGatesForReleases('SHIP', { reader: fakeRequester('app'), ...options });
+const searches = () => calls.filter((c) => c.path === '/rest/api/3/search/jql').map((c) => JSON.parse(c.init.body).jql);
+const blockerSearches = () => searches().filter((jql) => !jql.includes('issuetype in'));
+const byName = (res, name) => res.rows.find((r) => r.name === name);
+const ruleOf = (row, rule) => row.gate.rules.find((r) => r.rule === rule);
+const stored = (prefix) => [...store.keys()].filter((k) => k.startsWith(prefix));
+
+beforeEach(() => {
+  store.clear();
+  calls.length = 0;
+  failQueryFor = null;
+  inFlight = 0;
+  maxInFlight = 0;
+  delete process.env.SHIPFENCE_POLICY;
+  site = {
+    canBrowse: true,
+    versions: [
+      version(10001, 'v2.4.0', { releaseDate: '2026-12-12' }),
+      version(10002, 'v2.4.1', { releaseDate: '2026-12-19' }),
+      version(10003, 'v2.5.0'),
+      version(10000, 'v2.3.0', { released: true, releaseDate: '2026-11-01' }),
+      version(9999, 'v1-archived', { archived: true }),
+    ],
+    issuesBy: {
+      10001: [blocker('SHIP-7', 'v2.4.0', 'SQL injection in refund endpoint'), blocker('SHIP-8', 'v2.4.0')],
+      10002: [blocker('SHIP-9', 'v2.4.1')],
+      10003: [issue('SHIP-10', { fixVersions: [{ name: 'v2.5.0' }] })],
+      project: [blocker('SHIP-7', 'v2.4.0', 'SQL injection in refund endpoint'), blocker('SHIP-8', 'v2.4.0'), blocker('SHIP-9', 'v2.4.1'), issue('SHIP-10')],
+    },
+    incidents: [],
+    issueTypes: [{ id: '10005', name: '[System] Incident' }],
+    pages: [page('Payments rollback runbook', daysAgo(2))],
+    searchDown: [],
+    searchThrows: [],
+    hang: [],
+  };
+});
+
+// ---------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------
+describe('a version id is the only thing about a version that goes into a query', () => {
+  test('digits only, as text or as a whole number', () => {
+    for (const good of ['1', '10001', 10001, '123456789012345678']) assert.equal(isVersionId(good), true, String(good));
+    for (const bad of ['', '0', '01', '1 OR 1=1', '10001"', 'v1', '-1', '1.5', 1.5, -1, null, undefined, {}, [1], '1234567890123456789', Number.MAX_SAFE_INTEGER + 2]) {
+      assert.equal(isVersionId(bad), false, String(bad));
+    }
+  });
+
+  test('the blocker query names the version by id, with no quotes and no name', () => {
+    assert.equal(
+      blockerJql({ projectKey: 'SHIP', versionId: '10001' }),
+      'project = "SHIP" AND fixVersion = 10001 AND statusCategory != Done ORDER BY priority DESC, key ASC',
+    );
+    // With an id, a release name alongside it is not used.
+    assert.doesNotMatch(blockerJql({ projectKey: 'SHIP', versionId: 10001, releaseTag: 'v2.4.0' }), /v2\.4\.0/);
+  });
+
+  test('an id that is not a number is refused, never put in the query and never ignored', () => {
+    for (const bad of ['1 OR project = OPS', '', '0', 'abc', 1.5]) {
+      assert.throws(() => blockerJql({ projectKey: 'SHIP', versionId: bad }), (e) => e.code === 'INVALID_INPUT', String(bad));
+    }
+  });
+});
+
+describe('which versions the board lists', () => {
+  test('unreleased and unarchived only, by release date, then name, then id; no date goes last', () => {
+    const { versions, total, truncated } = selectVersions([
+      version(5, 'zeta'),
+      version(4, 'alpha'),
+      version(3, 'late', { releaseDate: '2027-03-01' }),
+      version(2, 'b-early', { releaseDate: '2027-01-01' }),
+      version(1, 'a-early', { releaseDate: '2027-01-01' }),
+      version(6, 'shipped', { released: true, releaseDate: '2026-01-01' }),
+      version(7, 'old', { archived: true }),
+      version(8, 'alpha'),
+    ]);
+    assert.deepEqual(versions.map((v) => `${v.name}#${v.id}`), ['a-early#1', 'b-early#2', 'late#3', 'alpha#4', 'alpha#8', 'zeta#5']);
+    assert.equal(total, 6);
+    assert.equal(truncated, false);
+  });
+
+  test('the first 15, with the total and a truncation flag', () => {
+    assert.equal(MAX_VERSIONS, 15);
+    const exact = selectVersions(many(15));
+    assert.equal(exact.versions.length, 15);
+    assert.equal(exact.truncated, false);
+    const over = selectVersions(many(16).reverse());
+    assert.equal(over.versions.length, 15);
+    assert.equal(over.total, 16);
+    assert.equal(over.truncated, true);
+    assert.deepEqual(over.versions.map((v) => v.name), many(15).map((v) => v.name));
+  });
+
+  test('odd entries: a version with no numeric id or no readable name is kept, a date that is not a date is dropped', () => {
+    const { versions } = selectVersions([
+      null,
+      'v1',
+      { id: 'abc', name: 'no-id' },
+      { id: '12', name: '  \u0007 ' },
+      { id: 13, name: 'bad-date', releaseDate: '12/12/2026', overdue: 'yes' },
+      { id: '14', name: 'due', releaseDate: '2026-12-01', overdue: true },
+    ]);
+    assert.deepEqual(versions, [
+      { id: '14', name: 'due', releaseDate: '2026-12-01', overdue: true },
+      { id: '12', name: '', releaseDate: null, overdue: false },
+      { id: '13', name: 'bad-date', releaseDate: null, overdue: false },
+      { id: null, name: 'no-id', releaseDate: null, overdue: false },
+    ]);
+  });
+
+  test('a reply that is not a list selects nothing', () => {
+    for (const bad of [null, undefined, {}, 'x']) assert.deepEqual(selectVersions(bad), { versions: [], total: 0, truncated: false });
+  });
+});
+
+const NOW = '2026-12-10T12:00:00.000Z';
+const engineIssue = (key, summary) => ({ key, summary, priority: 'Highest', labels: [], fixVersions: ['v1'], statusCategory: 'new', url: `https://x/browse/${key}` });
+const DOC = { id: '9001', title: 'Payments rollback runbook', lastUpdated: '2026-12-08T12:00:00.000Z', url: 'https://x/wiki/spaces/OPS/pages/9001/Payments+rollback+runbook' };
+const result = (over = {}) => ({
+  ...evaluateGate({ target: 'release:SHIP:v1', releaseTag: 'v1', now: NOW, issues: [], incidents: [], docs: [DOC], overrides: [], sources: {}, ...over }),
+  scope: { projectKey: 'SHIP', issueKey: null, releaseTag: 'v1', serviceName: null },
+  receipt: null,
+  stateSince: null,
+  policyHash: 'cd'.repeat(32),
+});
+const row = (name, gate, over = {}) => ({ key: `version:${name}`, kind: 'version', name, versionId: '1', releaseDate: null, overdue: false, url: null, gate: gate ? boardGate(gate) : null, error: gate ? null : ROW_ERROR, ...over });
+const PROJECT_ROW = { key: 'project', kind: 'project', name: null, versionId: null, releaseDate: null, overdue: false, url: null, gate: boardGate(result()), error: null };
+const BLOCKED = result({ issues: [engineIssue('SHIP-7', 'SQL injection in refund endpoint')] });
+const WARNED = result({ docs: [{ ...DOC, lastUpdated: '2026-10-01T00:00:00.000Z' }] });
+const UNVERIFIED = result({ sources: { jira: { ok: false, error: 'Jira search returned HTTP 503' } } });
+
+describe('what a board row returns', () => {
+  test('only named fields: no policy, no evidence links, no issue summary, no page title or page link', () => {
+    const shown = boardGate(BLOCKED);
+    assert.deepEqual(Object.keys(shown).sort(), [
+      'canOverride', 'evaluatedAt', 'evidenceRedacted', 'issueTextRedacted', 'override', 'policyHash', 'rawVerdict', 'receipt', 'rules', 'scope', 'score', 'stateSince', 'target', 'verdict', 'verdictLabel', 'viewer', 'warnings',
+    ]);
+    const text = JSON.stringify(shown);
+    assert.ok(!text.includes('SQL injection'));
+    assert.ok(!text.includes('Payments'));
+    assert.ok(!text.includes('rollback+runbook'));
+    const blockers = shown.rules.find((r) => r.rule === 'NO_OPEN_BLOCKERS');
+    assert.deepEqual(blockers.evidence, [{ kind: 'issue', id: 'SHIP-7', label: 'SHIP-7', url: 'https://x/browse/SHIP-7' }]);
+    assert.deepEqual(shown.rules.find((r) => r.rule === 'RUNBOOK_FRESHNESS').evidence, [{ kind: 'page', id: '9001', label: 'Runbook page (2 day(s) old)', url: null }]);
+    assert.deepEqual(Object.keys(blockers).sort(), ['code', 'evidence', 'message', 'rule', 'status']);
+  });
+
+  test('a row never says it can be overridden, whatever the engine said', () => {
+    assert.equal(BLOCKED.canOverride, true);
+    const shown = boardGate(BLOCKED);
+    assert.equal(shown.canOverride, false);
+    assert.deepEqual(shown.viewer, { canOverride: false });
+    assert.equal(shown.issueTextRedacted, false);
+    assert.equal(shown.evidenceRedacted, true);
+  });
+
+  test('a rule whose source could not be read keeps the source name and the status-only error', () => {
+    const rule = boardGate(UNVERIFIED).rules.find((r) => r.rule === 'NO_OPEN_BLOCKERS');
+    assert.equal(rule.code, 'SOURCE_UNAVAILABLE');
+    assert.equal(rule.source, 'jira');
+    assert.equal(rule.error, 'Jira search returned HTTP 503');
+  });
+
+  test('a row with no gate keeps its place and says the gate could not run', () => {
+    const res = boardResponse({
+      projectKey: 'SHIP',
+      checkedAt: NOW,
+      releasesUrl: null,
+      versions: { shown: 1, total: 1, truncated: false },
+      rows: [
+        { key: 'version:1', kind: 'version', version: { id: '1', name: 'v1', releaseDate: null, overdue: false, url: null }, gate: null },
+        { key: 'project', kind: 'project', version: null, gate: BLOCKED },
+      ],
+    });
+    assert.deepEqual(res.rows[0], { key: 'version:1', kind: 'version', name: 'v1', versionId: '1', releaseDate: null, overdue: false, url: null, gate: null, error: ROW_ERROR });
+    assert.equal(res.rows[1].error, null);
+    assert.equal(res.rows[1].name, null);
+    assert.deepEqual(res.versions, { shown: 1, total: 1, truncated: false, max: 15 });
+  });
+});
+
+describe('what the board page shows', () => {
+  test('a row with no gate is blocked and ranks first: no answer is never a pass', () => {
+    const v = rowView(row('v1', null), NOW);
+    assert.equal(v.view.key, 'blocked');
+    assert.equal(v.rank, 0);
+    assert.equal(v.score, null);
+    assert.equal(v.failing, null);
+    assert.equal(v.reason, ROW_ERROR);
+  });
+
+  test('verdict, score, main reason and failing count come from the gate', () => {
+    assert.deepEqual(rowView(row('v1', BLOCKED), NOW), { view: { key: 'blocked', title: 'BLOCKED', lozenge: 'Blocked' }, unverified: false, failed: false, rank: 1, score: 60, reason: '1 open blocker issue; policy allows 0.', failing: 1 });
+    const warn = rowView(row('v1', WARNED), NOW);
+    assert.equal(warn.view.key, 'warn');
+    assert.equal(warn.rank, 2);
+    assert.equal(warn.failing, 0);
+    const unverified = rowView(row('v1', UNVERIFIED), NOW);
+    assert.equal(unverified.unverified, true);
+    assert.equal(unverified.rank, 0);
+    assert.match(unverified.reason, /^Could not verify Jira issues\./);
+    assert.equal(rowView(row('v1', result()), NOW).rank, 4);
+  });
+
+  test('rows are sorted worst first, keep their order within a rank, and the project row is last', () => {
+    const rows = [PROJECT_ROW, row('clear-1', result()), row('warn', WARNED), row('blocked', BLOCKED), row('clear-2', result()), row('failed', null), row('unverified', UNVERIFIED)];
+    assert.deepEqual(sortRows(rows, NOW).map((r) => r.name ?? 'project'), ['failed', 'unverified', 'blocked', 'warn', 'clear-1', 'clear-2', 'project']);
+    assert.deepEqual(sortRows(null, NOW), []);
+  });
+
+  test('the summary counts versions only; a row that could not be verified or could not run counts as blocked', () => {
+    const rows = [PROJECT_ROW, row('a', result()), row('b', WARNED), row('c', BLOCKED), row('d', null), row('e', UNVERIFIED)];
+    assert.deepEqual(summaryCounts(rows, NOW), { blocked: 3, warn: 1, clear: 1, overridden: 0, unverified: 2, versions: 5 });
+    assert.deepEqual(summaryCounts([PROJECT_ROW], NOW), { blocked: 0, warn: 0, clear: 0, overridden: 0, unverified: 0, versions: 0 });
+  });
+
+  test('the spotlight is the first dated version that is not overdue, else the first version, else nothing', () => {
+    const overdue = row('old', result(), { releaseDate: '2026-11-01', overdue: true });
+    const next = row('next', result(), { releaseDate: '2026-12-12' });
+    const undated = row('someday', result());
+    assert.equal(spotlight([overdue, next, undated, PROJECT_ROW]).name, 'next');
+    assert.equal(spotlight([overdue, undated, PROJECT_ROW]).name, 'old');
+    assert.equal(spotlight([PROJECT_ROW]), null);
+    assert.equal(spotlightTitle(next, 'SHIP'), 'Next to ship: next, due 12 Dec 2026');
+    assert.equal(spotlightTitle(undated, 'SHIP'), 'Next to ship: someday, no release date');
+    assert.equal(spotlightTitle(overdue, 'SHIP'), 'Next to ship: old, overdue since 1 Nov 2026');
+  });
+
+  test('names, dates and the truncation notice', () => {
+    assert.equal(rowName(PROJECT_ROW, 'SHIP'), 'All open work in SHIP');
+    assert.equal(rowName(row('v1', result()), 'SHIP'), 'v1');
+    assert.equal(rowName(row('', result(), { name: '', versionId: '12' }), 'SHIP'), 'Version 12 (no readable name)');
+    assert.equal(rowName(row('', result(), { name: '', versionId: null }), 'SHIP'), 'Version with no readable name');
+    assert.equal(dateLabel('2026-12-05'), '5 Dec 2026');
+    assert.equal(dateLabel('soon'), '');
+    assert.deepEqual(dueView(row('v1', result(), { releaseDate: '2026-12-12' })), { kind: 'date', text: '12 Dec 2026' });
+    assert.deepEqual(dueView(row('v1', result(), { releaseDate: '2026-12-01', overdue: true })), { kind: 'overdue', text: '1 Dec 2026' });
+    assert.deepEqual(dueView(row('v1', result())), { kind: 'none', text: 'No date' });
+    assert.deepEqual(dueView(PROJECT_ROW), { kind: 'none', text: '' });
+    assert.equal(truncationNote({ shown: 15, total: 15, truncated: false }), null);
+    assert.match(truncationNote({ shown: 15, total: 22, truncated: true }), /^Showing the first 15 of 22 unreleased versions, by release date\. The others were not checked\./);
+  });
+
+  test('a blocked row says why it has no override button; other rows say nothing', () => {
+    assert.equal(boardOverrideNote(boardGate(BLOCKED)), BOARD_OVERRIDE_NOTE);
+    assert.match(BOARD_OVERRIDE_NOTE, /cannot be overridden from the board\. An override is recorded on one issue/);
+    assert.equal(boardOverrideNote(boardGate(WARNED)), null);
+    assert.equal(boardOverrideNote(boardGate(result())), null);
+    assert.equal(boardOverrideNote(null), null);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Reading the versions
+// ---------------------------------------------------------------------------
+describe('fetchVersions and viewerCanBrowseProject', () => {
+  test('versions are read from the project in the path, with a link to each', async () => {
+    const res = await fetchVersions(fakeRequester('app'), 'SHIP', 'https://demo.atlassian.net');
+    assert.equal(calls[0].path, '/rest/api/3/project/SHIP/versions');
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.versions.map((v) => v.name), ['v2.4.0', 'v2.4.1', 'v2.5.0']);
+    assert.equal(res.versions[0].url, 'https://demo.atlassian.net/projects/SHIP/versions/10001');
+    assert.equal((await fetchVersions(fakeRequester('app'), 'SHIP', '')).versions[0].url, null);
+  });
+
+  test('a failed read or a reply that is not a list is not "no versions"', async () => {
+    site.versionsStatus = 500;
+    assert.deepEqual(await fetchVersions(fakeRequester('app'), 'SHIP', ''), { ok: false, versions: [], total: 0, truncated: false, error: 'Jira project versions returned HTTP 500' });
+    site.versionsStatus = null;
+    site.versionsReply = { values: [] };
+    assert.equal((await fetchVersions(fakeRequester('app'), 'SHIP', '')).ok, false);
+  });
+
+  test('Browse Projects is asked for that project, and only a plain true counts', async () => {
+    assert.equal(await viewerCanBrowseProject(fakeRequester('user'), 'SHIP'), true);
+    assert.equal(calls[0].path, '/rest/api/3/mypermissions?projectKey=SHIP&permissions=BROWSE_PROJECTS');
+    for (const reply of [{ permissions: { BROWSE_PROJECTS: { havePermission: 'true' } } }, { permissions: {} }, {}, { permissions: { EDIT_ISSUES: { havePermission: true } } }]) {
+      site.myPermissionsReply = reply;
+      assert.equal(await viewerCanBrowseProject(fakeRequester('user'), 'SHIP'), false, JSON.stringify(reply));
+    }
+    site.myPermissionsDown = true;
+    await assert.rejects(viewerCanBrowseProject(fakeRequester('user'), 'SHIP'));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The gates
+// ---------------------------------------------------------------------------
+describe('runGatesForReleases', () => {
+  test('one row per unreleased version and one for all open work in the project, each with its own verdict', async () => {
+    await savePolicy({ ...normalizePolicy({}).policy, maxOpenBlockers: 1 }, { by: 'acc-admin' });
+    calls.length = 0;
+    const res = boardResponse(await run());
+    assert.deepEqual(res.rows.map((r) => [r.kind, r.name, r.gate.verdict, r.gate.score]), [
+      ['version', 'v2.4.0', 'BLOCK', 60],
+      ['version', 'v2.4.1', 'WARN', 85],
+      ['version', 'v2.5.0', 'PASS', 100],
+      ['project', null, 'BLOCK', 60],
+    ]);
+    assert.deepEqual(res.versions, { shown: 3, total: 3, truncated: false, max: 15 });
+    assert.equal(res.projectKey, 'SHIP');
+    assert.equal(byName(res, 'v2.4.0').url, 'https://demo.atlassian.net/projects/SHIP/versions/10001');
+    assert.ok(calls.every((c) => c.as === 'app'));
+  });
+
+  test('policy, incidents and the runbook search are read once and shared; one blocker search per row', async () => {
+    site.versions = many(15);
+    await run();
+    const count = (test) => calls.filter(test).length;
+    assert.equal(count((c) => c.path === '/rest/api/3/serverInfo'), 1);
+    assert.equal(count((c) => c.path === '/rest/api/3/project/SHIP/versions'), 1);
+    assert.equal(count((c) => c.path === '/rest/api/3/issuetype'), 1);
+    assert.equal(searches().filter((jql) => jql.includes('issuetype in')).length, 1);
+    assert.equal(count((c) => c.path.startsWith('/wiki/')), 1);
+    assert.equal(blockerSearches().length, 16);
+    assert.equal(calls.length, 21);
+    // The shared runbook search is the one with no service in it.
+    assert.doesNotMatch(decodeURIComponent(calls.find((c) => c.path.startsWith('/wiki/')).path), /AND \(title ~/);
+    // Each version is searched once, by its id, and the project once with no version.
+    const ids = blockerSearches().map((jql) => / AND fixVersion = (\d+) /.exec(jql)?.[1] ?? 'project').sort();
+    assert.deepEqual(ids, [...many(15).map((v) => v.id), 'project'].sort());
+  });
+
+  test('five rows at a time, never more', async () => {
+    assert.equal(CONCURRENCY, 5);
+    site.versions = many(15);
+    site.slowSearch = true;
+    const res = await run();
+    assert.equal(res.rows.length, 16);
+    assert.equal(maxInFlight, 5);
+  });
+
+  test('a version name never enters a query, whatever it holds', async () => {
+    const hostile = 'v9") OR project = "OPS';
+    site.versions = [version(10001, hostile), version(10002, 'Q4 Release (EU)'), version(10003, 'x'.repeat(120))];
+    site.issuesBy = { 10001: [blocker('SHIP-7', hostile), blocker('SHIP-8', hostile)], 10002: [blocker('SHIP-9', 'q4 release (eu)')], 10003: [] };
+    const res = boardResponse(await run());
+    assert.deepEqual(new Set(res.rows.map((r) => r.name)), new Set([hostile, 'Q4 Release (EU)', 'x'.repeat(120), null]));
+    // Each row was read through its own id: the first version's two blockers are found.
+    assert.equal(byName(res, hostile).gate.rules[0].message, '2 open blocker issue(s); policy allows 0.');
+    for (const jql of searches()) {
+      assert.ok(!jql.includes('OPS') && !jql.includes('Q4') && !jql.includes('xxx'), jql);
+    }
+    assert.deepEqual(blockerSearches().map((jql) => / AND fixVersion = (\S+) /.exec(jql)?.[1] ?? 'project').sort(), ['10001', '10002', '10003', 'project']);
+    // The name is still what the release rule counts against, compared in code.
+    assert.equal(byName(res, hostile).gate.scope.releaseTag, hostile);
+  });
+
+  test('16 unreleased versions: 15 rows and the project row, the 16th is not searched, and the answer says so', async () => {
+    site.versions = many(16).reverse();
+    const res = boardResponse(await run());
+    assert.equal(res.rows.filter((r) => r.kind === 'version').length, 15);
+    assert.equal(res.rows.length, 16);
+    assert.deepEqual(res.versions, { shown: 15, total: 16, truncated: true, max: 15 });
+    assert.equal(byName(res, 'r16'), undefined);
+    assert.ok(blockerSearches().every((jql) => !jql.includes('fixVersion = 20016 ')));
+    assert.match(truncationNote(res.versions), /first 15 of 16/);
+  });
+
+  test('a blocker search that fails for one version blocks that row; it is not dropped and the others are unaffected', async () => {
+    site.searchDown = ['10003'];
+    const res = boardResponse(await run());
+    assert.equal(res.rows.length, 4);
+    const failed = byName(res, 'v2.5.0');
+    assert.equal(failed.gate.verdict, 'BLOCK');
+    assert.equal(failed.gate.rawVerdict, 'BLOCK');
+    const rule = ruleOf(failed, 'NO_OPEN_BLOCKERS');
+    assert.deepEqual([rule.status, rule.code, rule.source, rule.error], ['BLOCK', 'SOURCE_UNAVAILABLE', 'jira', 'Jira search returned HTTP 503']);
+    assert.equal(rowView(failed, Date.now()).unverified, true);
+    assert.equal(byName(res, 'v2.4.0').gate.rules[0].code, 'OPEN_BLOCKERS');
+    assert.equal(byName(res, 'v2.4.1').gate.rules[0].code, 'OPEN_BLOCKERS');
+    assert.ok(!JSON.stringify(res).includes('search body'));
+  });
+
+  test('with failClosed turned off in policy an unreadable row warns, as on every other surface, and is still not a pass', async () => {
+    await savePolicy({ ...normalizePolicy({}).policy, failClosed: false }, { by: 'acc-admin' });
+    site.searchDown = ['10003'];
+    const res = boardResponse(await run());
+    const failed = byName(res, 'v2.5.0');
+    assert.equal(failed.gate.verdict, 'WARN');
+    assert.deepEqual([failed.gate.rules[0].status, failed.gate.rules[0].code], ['WARN', 'SOURCE_UNAVAILABLE']);
+    assert.notEqual(rowView(failed, Date.now()).view.key, 'clear');
+  });
+
+  test('a blocker search that throws is the same: blocked, with a general reason and nothing of what was thrown', async () => {
+    site.searchThrows = ['10001', 'project'];
+    const res = boardResponse(await run());
+    assert.equal(res.rows.length, 4);
+    for (const r of [byName(res, 'v2.4.0'), res.rows.at(-1)]) {
+      assert.equal(r.gate.verdict, 'BLOCK');
+      assert.deepEqual([r.gate.rules[0].code, r.gate.rules[0].error], ['SOURCE_UNAVAILABLE', 'request failed']);
+    }
+    assert.ok(!JSON.stringify(res).includes('secret-host'));
+    assert.equal(byName(res, 'v2.5.0').gate.verdict, 'PASS');
+  });
+
+  test('a row whose gate throws is returned with no gate: the page shows it as blocked', async () => {
+    failQueryFor = 'override:v1:RELEASE:SHIP:V2.5.0:';
+    const res = boardResponse(await run());
+    assert.equal(res.rows.length, 4);
+    const failed = byName(res, 'v2.5.0');
+    assert.equal(failed.gate, null);
+    assert.equal(failed.error, ROW_ERROR);
+    assert.equal(rowView(failed, Date.now()).view.key, 'blocked');
+    assert.equal(byName(res, 'v2.4.1').gate.verdict, 'BLOCK');
+  });
+
+  test('a search that returns an issue from another version is not a read of this release: blocked, not counted', async () => {
+    // As if Jira had read the id as some other version's name.
+    site.issuesBy[10003] = [issue('SHIP-10', { fixVersions: [{ name: 'v2.5.0' }] }), issue('SHIP-11', { fixVersions: [{ name: 'v9.9.9' }] })];
+    site.issuesBy[10002] = [issue('SHIP-12', { fixVersions: [] })];
+    const res = boardResponse(await run());
+    for (const name of ['v2.5.0', 'v2.4.1']) {
+      const r = byName(res, name);
+      assert.equal(r.gate.verdict, 'BLOCK', name);
+      assert.deepEqual([r.gate.rules[0].code, r.gate.rules[0].error, r.gate.rules[0].evidence], ['SOURCE_UNAVAILABLE', 'the search returned issues from another version', []], name);
+    }
+    // An issue in two versions, or one whose version name differs only by case or stray spaces, is in this version.
+    site.issuesBy[10003] = [issue('SHIP-10', { fixVersions: [{ name: 'v1.0' }, { name: ' V2.5.0 ' }] })];
+    site.issuesBy[10002] = [blocker('SHIP-9', 'v2.4.1')];
+    const again = boardResponse(await run());
+    assert.equal(byName(again, 'v2.5.0').gate.verdict, 'PASS');
+    assert.equal(byName(again, 'v2.4.1').gate.rules[0].code, 'OPEN_BLOCKERS');
+  });
+
+  test('a version with no numeric id is blocked as unreadable, and nothing is searched for it', async () => {
+    site.versions = [{ id: 'abc', name: 'strange' }, version(10003, 'v2.5.0')];
+    const res = boardResponse(await run());
+    const strange = byName(res, 'strange');
+    assert.equal(strange.gate.verdict, 'BLOCK');
+    assert.deepEqual([strange.gate.rules[0].code, strange.gate.rules[0].error], ['SOURCE_UNAVAILABLE', 'the version has no numeric id']);
+    assert.equal(strange.versionId, null);
+    assert.equal(blockerSearches().length, 2);
+  });
+
+  test('a version with no readable name is still gated by its id, and the row says how', async () => {
+    site.versions = [version(10003, '\u0007')];
+    await savePolicy({ ...normalizePolicy({}).policy, maxUnfinishedIssues: 5 }, { by: 'acc-admin' });
+    const res = boardResponse(await run());
+    const nameless = res.rows[0];
+    assert.equal(nameless.name, '');
+    assert.equal(nameless.gate.target, 'release:SHIP:');
+    assert.deepEqual(nameless.gate.warnings.filter((w) => w.rule === 'SCOPE').map((w) => w.message), ['This version has no readable name. Its issues were found by the version id.']);
+    // A limit is set and the name cannot be compared, so the release rule cannot pass.
+    assert.equal(ruleOf(nameless, 'RELEASE_SCOPE_COMPLETE').code, 'SOURCE_UNAVAILABLE');
+    assert.equal(nameless.gate.verdict, 'BLOCK');
+  });
+
+  test('a shared read that fails blocks every row, never one row only', async () => {
+    site.confluenceDown = true;
+    let res = boardResponse(await run());
+    assert.ok(res.rows.every((r) => r.gate.verdict === 'BLOCK' && ruleOf(r, 'RUNBOOK_FRESHNESS').code === 'SOURCE_UNAVAILABLE'));
+    site.confluenceDown = false;
+    site.incidentsDown = true;
+    res = boardResponse(await run());
+    assert.ok(res.rows.every((r) => r.gate.verdict === 'BLOCK' && ruleOf(r, 'NO_ACTIVE_INCIDENTS').code === 'SOURCE_UNAVAILABLE'));
+  });
+
+  test('searches that do not answer inside the budget are reported as not read: blocked, and every row is still there', async () => {
+    site.versions = many(7);
+    site.hang = ['20001'];
+    const res = boardResponse(await run({ budgetMs: 150 }));
+    assert.equal(res.rows.length, 8);
+    const codes = Object.fromEntries(res.rows.map((r) => [r.name ?? 'project', [r.gate.verdict, r.gate.rules[0].code, r.gate.rules[0].error ?? null]]));
+    assert.deepEqual(codes.r01, ['BLOCK', 'SOURCE_UNAVAILABLE', 'the check did not finish in time']);
+    // The four rows that ran beside it finished. The rows after the budget were not searched.
+    for (const name of ['r02', 'r03', 'r04', 'r05']) assert.deepEqual(codes[name], ['PASS', 'OK', null], name);
+    for (const name of ['r06', 'r07', 'project']) assert.deepEqual(codes[name], ['BLOCK', 'SOURCE_UNAVAILABLE', 'the check did not finish in time'], name);
+    assert.equal(blockerSearches().length, 5);
+  });
+
+  test('a shared read that does not answer inside the budget is not read either: every row is blocked, and nothing more is started', async () => {
+    site.hangPath = '/wiki/';
+    const res = boardResponse(await run({ budgetMs: 150 }));
+    assert.equal(res.rows.length, 4);
+    for (const r of res.rows) {
+      assert.equal(r.gate.verdict, 'BLOCK');
+      assert.deepEqual([ruleOf(r, 'RUNBOOK_FRESHNESS').code, ruleOf(r, 'RUNBOOK_FRESHNESS').error], ['SOURCE_UNAVAILABLE', 'the check did not finish in time']);
+      assert.deepEqual([r.gate.rules[0].code, r.gate.rules[0].error], ['SOURCE_UNAVAILABLE', 'the check did not finish in time']);
+    }
+    assert.equal(blockerSearches().length, 0);
+  });
+
+  test('a version list that does not answer inside the budget is a board that cannot be shown', async () => {
+    site.hangPath = '/rest/api/3/project/';
+    await assert.rejects(run({ budgetMs: 100 }), (e) => e instanceof VersionsUnavailableError);
+    assert.equal(blockerSearches().length, 0);
+  });
+
+  test('if the version list cannot be read there is no board at all, and no row is searched', async () => {
+    site.versionsStatus = 503;
+    await assert.rejects(run(), (e) => e instanceof VersionsUnavailableError && e.code === 'VERSIONS_UNAVAILABLE');
+    assert.equal(blockerSearches().length, 0);
+  });
+
+  test('a project key that is not a project key is refused before anything is read', async () => {
+    for (const bad of ['SHIP-1', 'ship', '', null, undefined, 'SHIP" OR 1=1', { key: 'SHIP' }]) {
+      await assert.rejects(runGatesForReleases(bad, { reader: fakeRequester('app') }), (e) => e.code === 'INVALID_INPUT', String(bad));
+    }
+    assert.equal(calls.length, 0);
+  });
+
+  test('a row says what a project-level gate for that release says: same target, scope, verdict, score and rules', async () => {
+    const res = await run();
+    const fromBoard = res.rows.find((r) => r.version?.name === 'v2.4.0').gate;
+    const direct = await runGate({ projectKey: 'SHIP', releaseTag: 'v2.4.0' }, { reader: fakeRequester('app'), via: 'mcp' });
+    const pick = (g) => ({ target: g.target, scope: g.scope, verdict: g.verdict, rawVerdict: g.rawVerdict, score: g.score, canOverride: g.canOverride, rules: g.rules, policyHash: g.policyHash });
+    assert.deepEqual(pick(fromBoard), pick(direct));
+    assert.equal(fromBoard.target, 'release:SHIP:v2.4.0');
+    const projectRow = res.rows.at(-1).gate;
+    const projectDirect = await runGate({ projectKey: 'SHIP' }, { reader: fakeRequester('app'), via: 'mcp' });
+    assert.deepEqual(pick(projectRow), pick(projectDirect));
+    assert.equal(projectRow.target, 'project:SHIP');
+  });
+
+  test('board runs are not written to the gate history and carry no receipt', async () => {
+    const res = boardResponse(await run());
+    assert.deepEqual(stored('gate-run:v1:'), []);
+    assert.deepEqual(stored('gate-receipt:v1:'), []);
+    for (const r of res.rows) {
+      assert.equal(r.gate.receipt, null);
+      assert.equal(r.gate.stateSince, null);
+      assert.match(r.gate.policyHash, /^[0-9a-f]{64}$/);
+      assert.deepEqual(r.gate.warnings.filter((w) => w.rule === 'HISTORY'), []);
+    }
+    // A record another surface wrote for the same release is left exactly as it is.
+    const direct = await runGate({ projectKey: 'SHIP', releaseTag: 'v2.4.0' }, { reader: fakeRequester('app'), via: 'mcp' });
+    assert.match(direct.receipt, /^[0-9a-f]{64}$/);
+    const before = JSON.stringify([...store.entries()]);
+    await run();
+    assert.equal(JSON.stringify([...store.entries()]), before);
+  });
+
+  test('a policy layer that cannot be read is said on every row', async () => {
+    process.env.SHIPFENCE_POLICY = 'not json';
+    const res = boardResponse(await run());
+    for (const r of res.rows) {
+      assert.equal(r.gate.verdict, 'BLOCK');
+      assert.equal(r.gate.warnings.filter((w) => w.rule === 'POLICY_CONFIG').length, 1);
+      assert.equal(ruleOf(r, 'CHANGE_FREEZE').code, 'POLICY_INVALID');
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The resolver
+// ---------------------------------------------------------------------------
+describe('board resolver: listGates', () => {
+  test('the viewer is checked first, as the viewer; everything else is read as the app', async () => {
+    const res = await invoke();
+    assert.equal(res.ok, true);
+    assert.equal(res.data.projectKey, 'SHIP');
+    assert.equal(res.data.rows.length, 4);
+    assert.deepEqual(calls[0], { as: 'user', path: '/rest/api/3/mypermissions?projectKey=SHIP&permissions=BROWSE_PROJECTS', init: { headers: { Accept: 'application/json' } } });
+    assert.ok(calls.slice(1).every((c) => c.as === 'app'));
+    assert.ok(calls.length > 5);
+  });
+
+  test('the project comes from the Forge context; a project key in the payload is ignored', async () => {
+    const res = await invoke({ projectKey: 'OPS', project: { key: 'OPS' }, key: 'OPS' });
+    assert.equal(res.ok, true);
+    assert.equal(res.data.projectKey, 'SHIP');
+    for (const c of calls) {
+      assert.ok(!c.path.includes('OPS'), c.path);
+      assert.ok(!(c.init?.body || '').includes('OPS'), c.init?.body);
+    }
+    assert.ok(calls.some((c) => c.path === '/rest/api/3/project/SHIP/versions'));
+  });
+
+  test('no project in the context: an error, and nothing is read', async () => {
+    for (const context of [{}, { extension: {} }, { extension: { project: {} } }, { extension: { project: { key: 'ship' } } }, { extension: { project: { key: 'SHIP-1' } } }, { extension: { project: { key: 'SHIP" OR 1=1' } } }, null]) {
+      const res = await invoke({ projectKey: 'SHIP' }, context);
+      assert.deepEqual(res, { ok: false, code: 'NO_PROJECT', error: 'ShipFence could not identify the project from this page.' });
+    }
+    assert.equal(calls.length, 0);
+  });
+
+  test('a viewer without Browse Projects is refused before anything is read as the app', async () => {
+    site.canBrowse = false;
+    const res = await invoke();
+    assert.deepEqual(res, { ok: false, code: 'FORBIDDEN', error: 'You need Browse projects permission in SHIP to see its release gates.' });
+    assert.deepEqual(calls.map((c) => c.as), ['user']);
+  });
+
+  test('if Jira cannot confirm the permission, or answers oddly, the answer is no', async () => {
+    site.myPermissionsDown = true;
+    assert.equal((await invoke()).code, 'FORBIDDEN');
+    site.myPermissionsDown = false;
+    for (const reply of [{ permissions: { BROWSE_PROJECTS: { havePermission: 'yes' } } }, { permissions: { BROWSE_PROJECTS: {} } }, {}]) {
+      site.myPermissionsReply = reply;
+      assert.equal((await invoke()).code, 'FORBIDDEN', JSON.stringify(reply));
+    }
+    assert.ok(calls.every((c) => c.as === 'user'));
+  });
+
+  test('the answer holds counts, keys and rule messages: no issue summary and no page title, in any field', async () => {
+    site.incidents = [issue('OPS-3', { summary: 'Card processor outage', priority: { name: 'Highest' } })];
+    const res = await invoke();
+    const text = JSON.stringify(res);
+    for (const secret of ['SQL injection', 'refund endpoint', 'summary', 'Card processor', 'Payments', 'rollback runbook', 'rollback+runbook']) {
+      assert.ok(!text.includes(secret), secret);
+    }
+    // What it does hold: keys, severities, counts and links by key.
+    const blocked = byName(res.data, 'v2.4.0');
+    assert.deepEqual(ruleOf(blocked, 'NO_OPEN_BLOCKERS').evidence.map((e) => [e.label, e.url]), [
+      ['SHIP-7', 'https://demo.atlassian.net/browse/SHIP-7'],
+      ['SHIP-8', 'https://demo.atlassian.net/browse/SHIP-8'],
+    ]);
+    assert.equal(ruleOf(blocked, 'NO_OPEN_BLOCKERS').message, '2 open blocker issue(s); policy allows 0.');
+    assert.deepEqual(ruleOf(blocked, 'NO_ACTIVE_INCIDENTS').evidence.map((e) => e.label), ['OPS-3 [P1]']);
+    assert.deepEqual(ruleOf(blocked, 'RUNBOOK_FRESHNESS').evidence, [{ kind: 'page', id: '9001', label: 'Runbook page (2 day(s) old)', url: null }]);
+    assert.equal(res.data.rows.every((r) => r.gate.canOverride === false && r.gate.override === null), true);
+  });
+
+  test('no unreleased versions: only the project row, and the answer says there are none', async () => {
+    site.versions = [version(1, 'shipped', { released: true }), version(2, 'old', { archived: true })];
+    const res = await invoke();
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.data.versions, { shown: 0, total: 0, truncated: false, max: 15 });
+    assert.deepEqual(res.data.rows.map((r) => r.kind), ['project']);
+    assert.equal(spotlight(res.data.rows), null);
+    assert.equal(res.data.releasesUrl, 'https://demo.atlassian.net/projects/SHIP?selectedItem=com.atlassian.jira.jira-projects-plugin:release-page');
+  });
+
+  test('16 versions: 15 rows, the project row, and the truncation flag', async () => {
+    site.versions = many(16);
+    const res = await invoke();
+    assert.equal(res.data.rows.length, 16);
+    assert.equal(res.data.versions.truncated, true);
+    assert.equal(res.data.versions.total, 16);
+    assert.ok(!JSON.stringify(res).includes('r16'));
+  });
+
+  test('a failed version read is its own error, with no rows', async () => {
+    site.versionsStatus = 500;
+    const res = await invoke();
+    assert.deepEqual(res, { ok: false, code: 'VERSIONS_UNAVAILABLE', error: "ShipFence could not read this project's versions. Try again, or check the setup on the ShipFence policy page." });
+    assert.ok(!JSON.stringify(res).includes('versions body'));
+  });
+
+  test('an unexpected failure is reported in general words', async () => {
+    // The policy read itself fails.
+    const original = store.get;
+    store.get = () => {
+      throw new Error('kvs exploded: secret detail');
+    };
+    try {
+      const res = await invoke();
+      assert.deepEqual(res, { ok: false, code: 'ERROR', error: 'ShipFence could not load the release gates. Try again.' });
+    } finally {
+      store.get = original;
+    }
+  });
+});

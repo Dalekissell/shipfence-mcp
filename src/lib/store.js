@@ -212,3 +212,31 @@ export async function loadOverrides(target, now) {
 export async function saveOverride(override) {
   await kvs.set(`${OVERRIDE_PREFIX}${keyPart(override.target)}:${override.id}`, override);
 }
+
+const PROBE_PREFIX = 'health-probe:v1:';
+
+/**
+ * Setup check: write one throwaway record, read it back and delete it. Returns `{ ok }`, or
+ * `{ ok: false, step }` naming the step that failed: `write`, `read`, `mismatch` or
+ * `delete`. Never throws. The record is deleted whichever step failed.
+ */
+export async function probeStorage() {
+  const key = `${PROBE_PREFIX}${randomUUID()}`;
+  const token = randomUUID();
+  let step = 'write';
+  let result;
+  try {
+    await kvs.set(key, { probe: token });
+    step = 'read';
+    const back = await kvs.get(key);
+    result = back !== null && typeof back === 'object' && back.probe === token ? { ok: true } : { ok: false, step: 'mismatch' };
+  } catch {
+    result = { ok: false, step };
+  }
+  try {
+    await kvs.delete(key);
+  } catch {
+    if (result.ok) result = { ok: false, step: 'delete' };
+  }
+  return result;
+}
