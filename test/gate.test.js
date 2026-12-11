@@ -524,6 +524,28 @@ describe('get-policy-rules action', () => {
     assert.equal(policy.requireRollbackRunbook, true);
   });
 
+  test('only JANUS_POLICY is read: the variable under the old product name changes nothing', async () => {
+    // Built from parts, so this file does not contain the old name.
+    const oldName = `${['SHIP', 'FENCE'].join('')}_POLICY`;
+    const defaults = await getPolicyRules();
+    assert.equal(defaults.policy.maxStaleDocDays, 30);
+    assert.equal(defaults.policy.requireRollbackRunbook, true);
+    try {
+      for (const value of [JSON.stringify({ maxStaleDocDays: 1, requireRollbackRunbook: false, failClosed: false }), '{not json']) {
+        process.env[oldName] = value;
+        const out = await getPolicyRules();
+        assert.deepEqual(out.policy, defaults.policy, value);
+        assert.deepEqual(out.invalidStoredKeys, [], value);
+        assert.deepEqual(out.blockingStoredKeys, [], value);
+      }
+      // The new name, set to the same value, is what is read.
+      process.env.JANUS_POLICY = JSON.stringify({ maxStaleDocDays: 1 });
+      assert.equal((await getPolicyRules()).policy.maxStaleDocDays, 1);
+    } finally {
+      delete process.env[oldName];
+    }
+  });
+
   test('a JANUS_POLICY that cannot be read keeps the strict defaults and reports the two fail-closed keys as blocking', async () => {
     for (const value of ['{not json', '[]', '"text"', '7', 'null', 'true', '  ']) {
       process.env.JANUS_POLICY = value;

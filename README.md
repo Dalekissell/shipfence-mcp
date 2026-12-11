@@ -167,8 +167,8 @@ An issue has one history. Its release and service come from the issue, so if the
 - `src/frontend/gate-detail.jsx`: `GateDetail`, the body of a gate screen: verdict, notices, override strip, rule cards, history, footer and the override form. It calls nothing itself.
 - `src/frontend/admin.jsx`: the Janus policy admin page with the setup check (UI Kit, native rendering).
 - `src/frontend/board.jsx`: the release board (UI Kit, native rendering). It reuses the verdict block and `GateDetail`.
-- `test/`: 931 tests covering the engine, inputs, the audit comment, redaction, the presets, the MCP actions and panel resolver against a fake Atlassian site, the policy admin page (`test/admin.test.js`), the workflow validator (`test/validator.test.js`), receipts (`test/receipt.test.js`), gate history (`test/history.test.js`), what the panel shows (`test/panel.test.js`), the panel rendered offline with stand-ins for the UI Kit components (`test/render.test.js`), the release board and its resolver (`test/board.test.js`), the setup check (`test/health.test.js` and `test/health-probe-throws.test.js`), and the board and the admin page's setup check rendered offline (`test/screens.test.js`). `test/fixtures/` holds the results engine version 1 gave, which version 2 must still give. The same situations are run with history working, switched off and failing, and must give the same verdict each time.
-- `scripts/lint-local.mjs`: offline lint and manifest check. `scripts/bundle-check.mjs`: offline build with the Forge CLI's bundler, and a check that every icon named in the manifest is a file in a declared resource. `scripts/seed_demo.sh`: demo data.
+- `test/`: 951 tests covering the engine, inputs, the audit comment, redaction, the presets, the MCP actions and panel resolver against a fake Atlassian site, the policy admin page (`test/admin.test.js`), the workflow validator (`test/validator.test.js`), receipts (`test/receipt.test.js`), gate history (`test/history.test.js`), what the panel shows (`test/panel.test.js`), the panel rendered offline with stand-ins for the UI Kit components (`test/render.test.js`), the release board and its resolver (`test/board.test.js`), the setup check (`test/health.test.js` and `test/health-probe-throws.test.js`), the board and the admin page's setup check rendered offline (`test/screens.test.js`), and what the build script decides about resources and icons (`test/manifest-resources.test.js`). `test/fixtures/` holds the results engine version 1 gave, which version 2 must still give. The same situations are run with history working, switched off and failing, and must give the same verdict each time.
+- `scripts/lint-local.mjs`: offline lint and manifest check. `scripts/bundle-check.mjs`: offline build with the Forge CLI's bundler, and a check that every icon named in the manifest is a file in a declared resource. It fails if there is no screen to bundle. `scripts/manifest-resources.mjs`: the rules that check uses. `scripts/seed_demo.sh`: demo data.
 
 ## Setup
 
@@ -198,10 +198,10 @@ Requires Node 22.12 or later (see `engines` in `package.json`) and `@forge/cli` 
    forge login
    ```
 
-5. Register the app. This replaces the placeholder app ID in `manifest.yml` with your own.
+5. Register the app under the name Janus. This replaces the placeholder app ID in `manifest.yml` with your own. If you leave the name out, the command asks for one.
 
    ```bash
-   forge register
+   forge register Janus
    ```
 
 6. Run the Forge linter:
@@ -239,7 +239,7 @@ External MCP access is off by default. A site or organization admin turns it on,
 
 1. Open admin.atlassian.com.
 2. Go to Apps, then Sites, then your site, then Connected apps.
-3. Select Janus and open its app details.
+3. Select the app and open its app details. It is listed under the name it was registered with, Janus if you followed the setup steps.
 4. Under Tools, turn on the three tools.
 
 The `rovo:mcp` module is a Preview feature. If the menu names differ, check the [Atlassian reference](https://developer.atlassian.com/platform/forge/manifest-reference/modules/rovo-mcp/).

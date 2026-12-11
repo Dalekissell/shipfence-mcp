@@ -22,6 +22,21 @@ test('audit comment is valid ADF with every audit field and what it covers', () 
   }
 });
 
+// Every piece of text in the comment, in order, as a person reads it in Jira.
+const textOf = (node) => (node.type === 'text' ? node.text : (node.content || []).map(textOf).join(''));
+
+test('the comment opens with the product name, Janus, and never carries the old one', () => {
+  const old = new RegExp(['ship', 'fence'].join(''), 'i');
+  for (const adf of [overrideAuditAdf(o, { recordedBy: 'acc-1', gate: { rawVerdict: 'BLOCK', score: 20 }, receipt: 'ab'.repeat(32) }), overrideAuditAdf({ ...o, covers: undefined })]) {
+    const opening = adf.content[0];
+    assert.equal(opening.type, 'panel');
+    assert.deepEqual(opening.content[0].content[0], { type: 'text', text: 'Janus gate override recorded. ', marks: [{ type: 'strong' }] });
+    assert.ok(textOf(adf).startsWith('Janus gate override recorded. This is a time-boxed, audited exception.'), textOf(adf));
+    assert.ok(textOf(adf).includes('Janus gate override recorded.'));
+    assert.doesNotMatch(JSON.stringify(adf), old);
+  }
+});
+
 test('the recorder is a real user mention, not free text', () => {
   const flat = JSON.stringify(overrideAuditAdf(o, { recordedBy: 'acc-1' }));
   assert.ok(flat.includes('{"type":"mention","attrs":{"id":"acc-1"}}'));

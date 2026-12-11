@@ -27,7 +27,7 @@ Keys such as SHIP-1 are placeholders. The real keys come from the output of `scr
   forge install --site <site>.atlassian.net --product confluence
   ```
 
-- [ ] **MCP tools enabled.** In admin.atlassian.com, go to Apps, Sites, your site, Connected apps. Select Janus, open its app details, and turn on the three tools under Tools. If the menu names differ, check the current Atlassian documentation.
+- [ ] **MCP tools enabled.** In admin.atlassian.com, go to Apps, Sites, your site, Connected apps. Select the app, open its app details, and turn on the three tools under Tools. The app is listed under the name it was registered with, Janus if you followed the setup steps in the README. If the menu names differ, check the current Atlassian documentation.
 - [ ] **Claude Code connected.**
 
   ```bash

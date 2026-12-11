@@ -2,7 +2,10 @@
 // handler it names is exported. Each new module extends these lists on purpose.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { createRequire } from 'node:module';
 
 const cliRequire = createRequire(createRequire(import.meta.url).resolve('@forge/cli/package.json'));
@@ -89,7 +92,9 @@ describe('manifest shape', () => {
     ]);
     assert.equal(manifest.resources.length, 4);
     assert.ok(manifest.resources.length <= 10);
-    // No screen renders from the static folder, so the CLI never looks for an index.html in it.
+    // No screen renders from the static folder. As read in the source of @forge/cli 16.1.0, the
+    // CLI asks for an index.html only in a folder that a module names in `resource:`. No deploy
+    // has confirmed that a folder holding only an SVG is accepted.
     for (const screen of everyModule) assert.notEqual(screen.resource, 'brand-assets', screen.key);
   });
 
@@ -125,6 +130,38 @@ describe('manifest shape', () => {
       }
     }
     for (const r of manifest.resources) assert.doesNotMatch(r.key, old, r.key);
+  });
+
+  test('the old product name appears nowhere in tracked files', () => {
+    // Built from parts, so this file does not contain the word it looks for.
+    const old = new RegExp(['ship', 'fence'].join(''), 'i');
+    const root = fileURLToPath(new URL('..', import.meta.url));
+    const walk = (dir) =>
+      readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
+        if (['node_modules', '.git', '.forge'].includes(entry.name)) return [];
+        const path = dir ? `${dir}/${entry.name}` : entry.name;
+        return entry.isDirectory() ? walk(path) : entry.isFile() ? [path] : [];
+      });
+    let listed;
+    try {
+      listed = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\0').filter(Boolean);
+    } catch {
+      listed = [];
+    }
+    // Not a git checkout (a source archive): every file under the root except dependencies.
+    const paths = listed.length > 0 ? listed : walk('');
+    for (const expected of ['manifest.yml', 'README.md', 'SKILL.md', 'src/policy/audit.js', 'test/manifest.test.js']) assert.ok(paths.includes(expected), `${expected} is not in the list`);
+    let read = 0;
+    for (const path of paths) {
+      assert.doesNotMatch(path, old, `file name ${path}`);
+      if (path === 'package-lock.json' || !existsSync(join(root, path))) continue;
+      const bytes = readFileSync(join(root, path));
+      if (bytes.includes(0)) continue; // not text
+      read += 1;
+      const at = bytes.toString('utf8').split('\n').findIndex((line) => old.test(line));
+      assert.equal(at, -1, `${path}:${at + 1}`);
+    }
+    assert.ok(read >= 40, `only ${read} files were read`);
   });
 
   test('module keys, titles and names are the ones decided for Janus', () => {
