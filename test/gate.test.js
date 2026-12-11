@@ -87,6 +87,7 @@ function fakeRequester(as) {
       if (path === '/rest/api/3/serverInfo') return json(200, { baseUrl: 'https://demo.atlassian.net' });
       if (path === '/rest/api/3/issuetype') return json(200, site.issueTypes);
       if (/^\/rest\/api\/3\/project\/[^/]+\/versions$/.test(path)) {
+        if (site.versionsHang) await new Promise(() => {});
         if (site.versionsDown) return json(500, {});
         return json(200, site.versionsReply ?? site.versions.map((name, i) => ({ id: String(10000 + i), name })));
       }
@@ -2057,7 +2058,7 @@ describe('an override the engine refuses, as the panel sees it', () => {
 // Which runs get a receipt: only targets that exist
 // ---------------------------------------------------------------------------
 describe('history is kept only for targets that exist', () => {
-  const NOTE = 'No receipt for this run. Receipts are kept for an issue, for a whole project, and for a release that exists in the project, when no service name is given.';
+  const NOTE = 'No receipt for this run. Receipts are kept for an issue, for a whole project, and for a release whose exact name exists in the project, when no service name is given.';
   const UNCONFIRMED = 'No receipt for this run. ShipFence could not confirm that the release exists in the project.';
   const historyKeys = () => [...store.keys()].filter((k) => k.startsWith('gate-'));
   const versionCalls = () => calls.filter((c) => /\/project\/[^/]+\/versions$/.test(c.path));
@@ -2090,6 +2091,34 @@ describe('history is kept only for targets that exist', () => {
     assert.deepEqual(historyKeys(), []);
     // A service name settles it without asking Jira anything more.
     assert.equal(versionCalls().length, 0);
+  });
+
+  test('an empty service name is the same as none: the run is recorded', async () => {
+    const forProject = await evaluateReleaseGate({ projectKey: 'SHIP', serviceName: '' }, DEV);
+    const forRelease = await evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: 'v2.4.0', serviceName: '   ' }, DEV);
+    for (const r of [forProject, forRelease]) {
+      assert.match(r.receipt, FP);
+      assert.deepEqual(historyWarnings(r), []);
+    }
+    assert.deepEqual(runsStored().map((x) => x.target).sort(), ['project:SHIP', 'release:SHIP:v2.4.0']);
+  });
+
+  test('if Jira never answers the version lookup, the verdict still comes back in time, unrecorded', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    site.issues = [SECURITY_BUG];
+    site.versionsHang = true;
+    const pending = evaluateReleaseGate({ projectKey: 'SHIP', releaseTag: 'v2.4.0' }, DEV);
+    let settled = false;
+    pending.then(() => { settled = true; });
+    for (let i = 0; i < 20 && !settled; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(settled, false);
+    t.mock.timers.tick(2000);
+    const r = await pending;
+    assert.equal(r.verdict, 'BLOCK');
+    assert.equal(r.score, 60);
+    assert.equal(r.receipt, null);
+    assert.deepEqual(historyWarnings(r), [{ rule: 'HISTORY', message: UNCONFIRMED }]);
+    assert.deepEqual(historyKeys(), []);
   });
 
   test('a tag that differs from a real version only in case or spacing is not that version', async () => {

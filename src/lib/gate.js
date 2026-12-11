@@ -15,8 +15,19 @@ import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks
 
 // Said on a run that gets no receipt by design. Plain, so an agent can repeat it.
 export const NO_RECEIPT_FOR_SCOPE =
-  'No receipt for this run. Receipts are kept for an issue, for a whole project, and for a release that exists in the project, when no service name is given.';
+  'No receipt for this run. Receipts are kept for an issue, for a whole project, and for a release whose exact name exists in the project, when no service name is given.';
 export const NO_RECEIPT_RELEASE_UNCONFIRMED = 'No receipt for this run. ShipFence could not confirm that the release exists in the project.';
+// Confirming the release must not hold a verdict up. Past this, the run is not recorded.
+export const VERSION_LOOKUP_BUDGET_MS = 2000;
+
+/** The project's fix version names, or `{ ok: false }` if Jira has not answered in time. */
+function versionNamesInTime(reader, projectKey) {
+  let timer;
+  const late = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ ok: false, names: [] }), VERSION_LOOKUP_BUDGET_MS);
+  });
+  return Promise.race([fetchVersionNames(reader, projectKey), late]).finally(() => clearTimeout(timer));
+}
 
 export class ForbiddenError extends Error {
   constructor(message) {
@@ -101,7 +112,7 @@ async function historyPlan(scope, { reader, projectVersions = null }) {
   if (scope.issueKey) return { record: true, note: null };
   if (scope.serviceName) return { record: false, note: NO_RECEIPT_FOR_SCOPE };
   if (!scope.releaseTag) return { record: true, note: null };
-  const versions = Array.isArray(projectVersions) ? { ok: true, names: projectVersions } : await fetchVersionNames(reader, scope.projectKey);
+  const versions = Array.isArray(projectVersions) ? { ok: true, names: projectVersions } : await versionNamesInTime(reader, scope.projectKey);
   if (!versions.ok) return { record: false, note: NO_RECEIPT_RELEASE_UNCONFIRMED };
   // The exact name: a tag that differs only in case would be a second target for one release.
   return versions.names.includes(scope.releaseTag) ? { record: true, note: null } : { record: false, note: NO_RECEIPT_FOR_SCOPE };
