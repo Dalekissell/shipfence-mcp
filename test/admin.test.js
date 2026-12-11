@@ -449,15 +449,17 @@ describe('admin resolver', () => {
   });
 
   test('older changes are never pushed out of storage by newer ones', async () => {
-    for (let i = 1; i <= 25; i += 1) await invoke('savePolicy', { policy: form({ maxStaleDocDays: String(i) }) });
+    // Entries are ordered by their millisecond, so each save gets its own: two saves in one
+    // millisecond would tie and make the newest twenty depend on chance.
+    for (let i = 1; i <= 25; i += 1) {
+      await invoke('savePolicy', { policy: form({ maxStaleDocDays: String(i) }) });
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
     assert.equal([...store.keys()].filter((k) => k.startsWith('policy-history:v1:')).length, 25);
     const shown = (await invoke('getPolicy')).data.history;
     assert.equal(shown.length, 20);
-    // Saves in the same millisecond tie on time, so only the clear cases are asserted.
-    const values = shown.map((h) => h.changes[0].to);
-    assert.ok(values.includes(25));
-    assert.ok(!values.includes(1));
-    assert.ok(shown.every((h, i) => i === 0 || shown[i - 1].at >= h.at));
+    assert.deepEqual(shown.map((h) => h.changes[0].to), Array.from({ length: 20 }, (_, i) => 25 - i));
+    assert.ok(shown.every((h, i) => i === 0 || shown[i - 1].at > h.at));
   });
 
   test('the latest change is shown whatever order storage returns, even past one page of results', async () => {
