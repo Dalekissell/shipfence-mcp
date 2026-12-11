@@ -130,6 +130,14 @@ app:
   runtime:
     name: nodejs22.x
   id: ari:cloud:ecosystem::app/00000000-0000-0000-0000-000000000000
+  # ShipFence lives in Jira and reads rollback runbooks from Confluence on the same site.
+  # Jira is the required app; Confluence is connected with a second `forge install`.
+  # https://developer.atlassian.com/platform/forge/app-compatibility/ (read 2026-12-10)
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
 permissions:
   scopes:
     - read:jira-work

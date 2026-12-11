@@ -95,6 +95,9 @@ describe('manifest', () => {
   test('scopes are exactly the ones the code uses', () => {
     assert.deepEqual([...manifest.permissions.scopes].sort(), ['read:confluence-content.summary', 'read:jira-user', 'read:jira-work', 'search:confluence', 'storage:app', 'write:jira-work']);
   });
+  test('Jira is the required app and Confluence the optional one, so the runbook rule can read Confluence', () => {
+    assert.deepEqual(manifest.app.compatibility, { jira: { required: true }, confluence: { required: false } });
+  });
 });
 
 // ---------------------------------------------------------------------------
