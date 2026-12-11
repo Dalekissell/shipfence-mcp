@@ -492,7 +492,7 @@ export ATLASSIAN_API_TOKEN=<your-api-token>
 ./scripts/seed_demo.sh
 ```
 
-Optional variables: `SHIP_PROJECT` (default `SHIP`), `CONFLUENCE_SPACE` (default `OPS`), `TASK_TYPE` (default `Task`), `BUG_TYPE` (default `Bug`). The script needs `curl` and `jq`. It labels everything `janus-demo`. It refuses to run while labelled issues exist. To reseed, delete them first. See `DEMO_SCRIPT.md` for the reset steps.
+Optional variables: `SHIP_PROJECT` (default `SHIP`), `CONFLUENCE_SPACE` (default `REL`), `TASK_TYPE` (default `Task`), `BUG_TYPE` (default `Bug`). The script needs `curl` and `jq`. It labels everything `janus-demo`. It refuses to run while labelled issues exist. To reseed, delete them first. See `DEMO_SCRIPT.md` for the reset steps.
 
 ## Name
 

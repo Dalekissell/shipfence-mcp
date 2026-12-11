@@ -142,7 +142,7 @@ Narration: "Teams can ask the same question in Rovo chat. The agent reports the 
 Do this between takes, or after the demo.
 
 1. Delete the issues labelled `janus-demo` in the SHIP project. In Jira, search for `project = SHIP AND labels = janus-demo`, then delete the results by hand. Deleting is permanent.
-2. Delete the three Confluence runbook pages labelled `janus-demo` in the OPS space. The seed script checks only Jira. A reseed without this step adds duplicate runbook pages, which changes the freshest-runbook result.
+2. Delete the three Confluence runbook pages labelled `janus-demo` in the REL space. The seed script checks only Jira. A reseed without this step adds duplicate runbook pages, which changes the freshest-runbook result.
 3. If you used Option A, remove the policy override. Set `JANUS_POLICY` back to its previous value, or remove it, then run `forge deploy`. If you set the limit on the Janus policy page instead, set it back there, or use Reset to defaults.
 4. If you used Option B, the next seed adds a fresh checkout runbook. Delete that page again before recording, so the older page is the freshest checkout runbook.
 

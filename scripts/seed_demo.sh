@@ -6,7 +6,7 @@
 #   search   v2.5.0  -> PASS   (clean)
 #
 # Required env: JIRA_SITE (yoursite.atlassian.net), ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN
-# Optional env: SHIP_PROJECT (default SHIP), CONFLUENCE_SPACE (default OPS),
+# Optional env: SHIP_PROJECT (default SHIP), CONFLUENCE_SPACE (default REL),
 #               TASK_TYPE (default Task), BUG_TYPE (default Bug)
 # Needs: curl, jq. Everything created carries the label janus-demo.
 set -euo pipefail
@@ -15,7 +15,7 @@ set -euo pipefail
 : "${ATLASSIAN_EMAIL:?set ATLASSIAN_EMAIL}"
 : "${ATLASSIAN_API_TOKEN:?set ATLASSIAN_API_TOKEN}"
 PROJECT="${SHIP_PROJECT:-SHIP}"
-SPACE="${CONFLUENCE_SPACE:-OPS}"
+SPACE="${CONFLUENCE_SPACE:-REL}"
 TASK_TYPE="${TASK_TYPE:-Task}"
 BUG_TYPE="${BUG_TYPE:-Bug}"
 case "$JIRA_SITE" in
@@ -48,7 +48,7 @@ api() {
 echo "Checking $PROJECT and Confluence space $SPACE on $BASE ..."
 PROJECT_ID="$(api GET "/rest/api/3/project/$PROJECT" | jq -r '.id')"
 SPACE_ID="$(api GET "/wiki/api/v2/spaces?keys=$SPACE" | jq -r '.results[0].id // empty')"
-[[ -n "$SPACE_ID" ]] || { echo "Confluence space $SPACE not found" >&2; exit 1; }
+[[ -n "$SPACE_ID" ]] || { echo "Confluence space $SPACE not found. Set CONFLUENCE_SPACE to the key of an existing space (default REL)." >&2; exit 1; }
 
 existing="$(api POST /rest/api/3/search/jql "$(jq -nc --arg p "$PROJECT" \
   '{jql: "project = \"\($p)\" AND labels = janus-demo", fields: ["summary"], maxResults: 20}')" \
