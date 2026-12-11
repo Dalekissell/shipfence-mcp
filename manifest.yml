@@ -107,6 +107,14 @@ modules:
           type: integer
           required: true
           description: Hours until the override expires (1 to the policy maximum, default 72).
+  jira:workflowValidator:
+    - key: shipfence-gate-validator
+      name: ShipFence release gate
+      description: Refuses the transition while the ShipFence release gate for this issue is BLOCKED. WARN, CLEAR TO SHIP and an audited override let it through.
+      function: validate-transition-fn
+      projectTypes:
+        - company-managed
+        - team-managed
   function:
     - key: panel-resolver
       handler: resolvers/index.handler
@@ -118,6 +126,8 @@ modules:
       handler: mcp/actions.getPolicyRules
     - key: record-override-fn
       handler: mcp/actions.recordGateOverride
+    - key: validate-transition-fn
+      handler: workflow/validator.validate
 resources:
   - key: panel-ui
     path: src/frontend/index.jsx

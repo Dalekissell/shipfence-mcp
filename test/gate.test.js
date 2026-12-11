@@ -113,6 +113,7 @@ mock.module('@forge/api', {
 const { evaluateReleaseGate, getPolicyRules, recordGateOverride } = await import('../src/mcp/actions.js');
 const { handler: panel } = await import('../src/resolvers/index.js');
 const { recordOverride } = await import('../src/lib/gate.js');
+const { validate: validateTransition } = await import('../src/workflow/validator.js');
 
 const issue = (key, over = {}) => ({
   key,
@@ -677,5 +678,59 @@ describe('Jira panel resolver', () => {
     const res = await invokePanel('evaluate');
     assert.equal(res.ok, false);
     assert.equal(res.error, 'ShipFence could not run the gate. Try again.');
+  });
+});
+
+describe('workflow validator against the site', () => {
+  const transition = (key = 'SHIP-1') => validateTransition({ issue: { id: '1', key }, user: { accountId: 'acc-nobody' }, transition: { to: { id: '3' } } });
+
+  test('a clean release transitions; the gate is read as the app whoever transitions', async () => {
+    assert.deepEqual(await transition(), { result: true });
+    assert.ok(calls.length > 0 && calls.every((c) => c.as === 'app'));
+  });
+
+  test('an open blocker refuses the transition, naming the key and never the summary', async () => {
+    site.issues = [SECURITY_BUG];
+    const r = await transition();
+    assert.equal(r.result, false);
+    assert.match(r.errorMessage, /ShipFence: BLOCKED \(score 60\/100\)/);
+    assert.match(r.errorMessage, /SHIP-7/);
+    assert.doesNotMatch(r.errorMessage, /SQL injection|refund/);
+  });
+
+  test('a source that cannot be read refuses the transition', async () => {
+    site.confluenceDown = true;
+    const r = await transition();
+    assert.equal(r.result, false);
+    assert.match(r.errorMessage, /Could not verify/);
+  });
+
+  test('a stale runbook only warns, so the transition goes through', async () => {
+    site.pages = [page('Payments rollback runbook', daysAgo(90))];
+    assert.deepEqual(await transition(), { result: true });
+  });
+
+  test('an audited override in the panel lets the blocked transition through; a new blocker refuses again', async () => {
+    site.issues = [SECURITY_BUG];
+    assert.equal((await transition()).result, false);
+    const saved = await invokePanel('override', { approver: 'Dana Lee', reason: 'Hotfix approved by the release board', expiresHours: 4 });
+    assert.equal(saved.ok, true, JSON.stringify(saved));
+    assert.deepEqual(await transition(), { result: true });
+    site.issues = [SECURITY_BUG, issue('SHIP-9', { labels: ['security-critical'] })];
+    const again = await transition();
+    assert.equal(again.result, false);
+    assert.match(again.errorMessage, /SHIP-9/);
+  });
+
+  test('an issue the app cannot read refuses the transition', async () => {
+    const r = await transition('SHIP-404');
+    assert.equal(r.result, false);
+    assert.match(r.errorMessage, /could not run the release gate/);
+  });
+
+  test('a platform failure refuses the transition instead of throwing', async () => {
+    site.explode = 'network down';
+    const r = await transition();
+    assert.equal(r.result, false);
   });
 });
