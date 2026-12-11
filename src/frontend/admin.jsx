@@ -158,7 +158,7 @@ async function call(name, payload) {
   try {
     return await invoke(name, payload);
   } catch {
-    return { ok: false, error: 'ShipFence could not reach the app. Try again.', invalid: [] };
+    return { ok: false, error: 'Janus could not reach the app. Try again.', invalid: [] };
   }
 }
 
@@ -489,7 +489,7 @@ function FreezeTab({ windows, unreadable, onSaved }) {
             </Text>
             <Text>
               Clear them to stop the block, then add the windows you need again. Clearing is recorded in the change history.
-              If the value comes from the SHIPFENCE_POLICY variable, correct the variable instead.
+              If the value comes from the JANUS_POLICY variable, correct the variable instead.
             </Text>
           </Stack>
         </SectionMessage>
@@ -698,7 +698,7 @@ function App() {
   if (!state && message.code === 'FORBIDDEN') {
     return (
       <SectionMessage appearance="warning" title="Jira admins only">
-        <Text>You need the Administer Jira permission to change the ShipFence policy.</Text>
+        <Text>You need the Administer Jira permission to change the Janus policy.</Text>
       </SectionMessage>
     );
   }
@@ -740,7 +740,7 @@ function App() {
     setBusy('reset');
     const res = await call('resetPolicy');
     setConfirmReset(false);
-    apply(res, 'Stored policy removed. Defaults and the SHIPFENCE_POLICY variable apply.');
+    apply(res, 'Stored policy removed. Defaults and the JANUS_POLICY variable apply.');
   };
   // A freeze window save changes that one setting. Unsaved edits on the Policy tab are kept.
   const onWindowsSaved = (data, okText) => {
@@ -753,7 +753,7 @@ function App() {
     <Stack space="space.300">
       <Stack space="space.050">
         <Text>
-          These thresholds decide every ShipFence verdict on this site. The gate is deterministic: the same Jira and Confluence
+          These thresholds decide every Janus verdict on this site. The gate is deterministic: the same Jira and Confluence
           data with the same policy always gives the same verdict. Every change is recorded in the change history.
         </Text>
         {state.policyHash && (
@@ -773,7 +773,7 @@ function App() {
             {windowsUnreadable && (
               <Text>
                 The stored change freezes cannot be read. Save policy does not change them. Clear them on the Change freezes
-                tab, or use Reset to defaults. Either is recorded. If the value comes from the SHIPFENCE_POLICY variable,
+                tab, or use Reset to defaults. Either is recorded. If the value comes from the JANUS_POLICY variable,
                 correct the variable instead: clearing and resetting change only the stored policy.
               </Text>
             )}
@@ -861,7 +861,7 @@ function App() {
         {confirmReset && (
           <Confirm
             title="Reset to defaults?"
-            body="The stored policy is removed, and every stored change freeze window is deleted with it. This is the only action that clears all windows at once. Defaults and the SHIPFENCE_POLICY variable apply to the next gate run. The change is recorded."
+            body="The stored policy is removed, and every stored change freeze window is deleted with it. This is the only action that clears all windows at once. Defaults and the JANUS_POLICY variable apply to the next gate run. The change is recorded."
             action="Reset to defaults"
             busy={busy === 'reset'}
             onConfirm={reset}

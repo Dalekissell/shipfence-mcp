@@ -1,30 +1,33 @@
 modules:
   jira:issuePanel:
-    - key: shipfence-panel
-      title: ShipFence release gate
-      icon: https://developer.atlassian.com/platform/forge/images/icons/issue-panel-icon.svg
+    - key: janus-panel
+      title: Janus release gate
+      icon: resource:brand-assets;janus.svg
       resource: panel-ui
       render: native
       resolver:
         function: panel-resolver
   jira:adminPage:
-    - key: shipfence-admin
-      title: ShipFence policy
+    - key: janus-admin
+      title: Janus policy
+      icon: resource:brand-assets;janus.svg
       resource: admin-ui
       render: native
       resolver:
         function: admin-resolver
   jira:projectPage:
-    - key: shipfence-board
+    - key: janus-board
       title: Release gates
+      icon: resource:brand-assets;janus.svg
       resource: board-ui
       render: native
       resolver:
         function: board-resolver
   rovo:agent:
-    - key: shipfence-agent
-      name: ShipFence
-      description: Tells you whether a release is clear to ship, from the deterministic ShipFence gate.
+    - key: janus-agent
+      name: Janus
+      icon: resource:brand-assets;janus.svg
+      description: Tells you whether a release is clear to ship, from the deterministic Janus gate.
       prompt: >
         You report release readiness for software teams. You never decide readiness yourself.
 
@@ -41,17 +44,17 @@ modules:
         the policy is or why something blocks.
 
         You cannot record an override. If asked, say that a person with permission records an
-        audited, time-boxed override in the ShipFence panel on the Jira issue.
+        audited, time-boxed override in the Janus panel on the Jira issue.
       conversationStarters:
         - Is this release clear to ship?
         - What is blocking this release?
-        - What are the ShipFence policy rules?
+        - What are the Janus policy rules?
       actions:
         - evaluate-release-gate
         - get-policy-rules
   rovo:mcp:
-    - key: shipfence-mcp
-      name: ShipFence MCP
+    - key: janus-mcp
+      name: Janus MCP
       tools:
         - evaluate-release-gate
         - get-policy-rules
@@ -87,12 +90,12 @@ modules:
       name: Get policy rules
       function: get-policy-fn
       actionVerb: GET
-      description: Returns this site's deterministic ShipFence policy (max open blockers, P1 blocking, runbook requirement, max stale doc days, change freeze windows in UTC, unfinished-work limit per release, override limits) and the engine version.
+      description: Returns this site's deterministic Janus policy (max open blockers, P1 blocking, runbook requirement, max stale doc days, change freeze windows in UTC, unfinished-work limit per release, override limits) and the engine version.
     - key: record-gate-override
       name: Record gate override
       function: record-override-fn
       actionVerb: CREATE
-      description: Records an audited, time-boxed exception to a failing ShipFence gate and posts an audit comment on the Jira issue.
+      description: Records an audited, time-boxed exception to a failing Janus gate and posts an audit comment on the Jira issue.
       inputs:
         issueKey:
           title: Issue key
@@ -115,9 +118,9 @@ modules:
           required: true
           description: Hours until the override expires (1 to the policy maximum, default 72).
   jira:workflowValidator:
-    - key: shipfence-gate-validator
-      name: ShipFence release gate
-      description: Refuses the transition while the ShipFence release gate for this issue is BLOCKED. WARN, CLEAR TO SHIP and an audited override let it through.
+    - key: janus-gate-validator
+      name: Janus release gate
+      description: Refuses the transition while the Janus release gate for this issue is BLOCKED. WARN, CLEAR TO SHIP and an audited override let it through.
       function: validate-transition-fn
       projectTypes:
         - company-managed
@@ -144,6 +147,9 @@ resources:
     path: src/frontend/admin.jsx
   - key: board-ui
     path: src/frontend/board.jsx
+  # Static files, not a screen: the app icon the modules above name as `resource:brand-assets;janus.svg`.
+  - key: brand-assets
+    path: assets
 # Atlassian's docs say an `app.rovo` block (tag, description, keywords) becomes required
 # with rovo:mcp from 2027-01-05. No published @forge/cli accepts it yet (checked 16.1.0 on
 # 2026-12-10: "app should NOT have additional property 'rovo'"). Add it when the CLI does.

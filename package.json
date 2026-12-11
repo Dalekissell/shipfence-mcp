@@ -1,5 +1,5 @@
 {
-  "name": "shipfence-mcp",
+  "name": "janus-mcp",
   "version": "1.0.0",
   "private": true,
   "description": "Deterministic release-readiness gate for Jira, JSM and Confluence, exposed as a Jira panel and a Rovo MCP server.",

@@ -148,7 +148,7 @@ describe('release board', () => {
   test('the page says the rows are keys only, where overrides are recorded, and when it was checked, with the exact time in the text', async () => {
     const { r } = await mountEntry(boardUrl, { listGates: ok(THREE()) });
     assert.match(text(r), /Fixed rules, no AI in the verdict\. Results are from just now \(12:00 UTC\)\./);
-    assert.match(text(r), /Rows show issue keys only\. Overrides are recorded on an issue, in its ShipFence panel\./);
+    assert.match(text(r), /Rows show issue keys only\. Overrides are recorded on an issue, in its Janus panel\./);
     assert.ok(!text(r).includes('A row has no override'));
     // No time on the board is behind a hover.
     assert.equal(all(r, 'Tooltip').length, 0);
@@ -235,7 +235,7 @@ describe('release board', () => {
     assert.equal(textOf(verdict), 'Could not verify');
     assert.equal(verdict.findAll((n) => n.type === 'Icon')[0].props.glyph, 'question-circle');
     assert.equal(verdict.findAll((n) => n.type === 'Lozenge')[0].props.isBold, undefined);
-    assert.match(textOf(cell(rowsOf(r)[0], 'reason')), /^Could not verify Jira issues\. The release is blocked until ShipFence can read it\.$/);
+    assert.match(textOf(cell(rowsOf(r)[0], 'reason')), /^Could not verify Jira issues\. The release is blocked until Janus can read it\.$/);
   });
 
   test('no unreleased versions: an empty state with a way to Releases, and the project gate under it', async () => {
@@ -243,7 +243,7 @@ describe('release board', () => {
     const empty = all(r, 'EmptyState')[0];
     assert.equal(empty.props.header, 'No unreleased versions');
     assert.equal(empty.props.headingLevel, 2, 'under the page heading, not two levels down');
-    assert.match(textOf(empty), /Create a version in Releases, then come back here\. Or open any issue and use the ShipFence release gate panel\./);
+    assert.match(textOf(empty), /Create a version in Releases, then come back here\. Or open any issue and use the Janus release gate panel\./);
     const link = empty.findAll((n) => n.type === 'LinkButton')[0];
     assert.deepEqual([textOf(link), link.props.href], ['Open Releases', 'https://x/projects/SHIP?selectedItem=releases']);
     assert.deepEqual(headings(r, 'h2'), []);
@@ -267,11 +267,11 @@ describe('release board', () => {
   });
 
   test('the board could not load: an error with the reason, no rows, and Try again reads again', async () => {
-    const replies = { listGates: { ok: false, code: 'ERROR', error: 'ShipFence could not load the release gates. Try again.' } };
+    const replies = { listGates: { ok: false, code: 'ERROR', error: 'Janus could not load the release gates. Try again.' } };
     const { r, calls } = await mountEntry(boardUrl, replies);
     const message = all(r, 'SectionMessage')[0];
     assert.deepEqual([message.props.appearance, message.props.title], ['error', 'Release gates could not be loaded']);
-    assert.match(textOf(message), /ShipFence could not load the release gates\. Try again\. No release is shown as passing while the gates cannot be read\./);
+    assert.match(textOf(message), /Janus could not load the release gates\. Try again\. No release is shown as passing while the gates cannot be read\./);
     assert.equal(all(r, 'DynamicTable').length, 0);
     assert.equal(button(r, 'Re-run all gates').length, 0);
     replies.listGates = ok(THREE());
@@ -282,7 +282,7 @@ describe('release board', () => {
   });
 
   test('each failure has its own title: versions unreadable, project unknown', async () => {
-    for (const [code, title] of [['VERSIONS_UNAVAILABLE', 'Versions could not be loaded'], ['NO_PROJECT', 'ShipFence could not identify the project']]) {
+    for (const [code, title] of [['VERSIONS_UNAVAILABLE', 'Versions could not be loaded'], ['NO_PROJECT', 'Janus could not identify the project']]) {
       const { r } = await mountEntry(boardUrl, { listGates: { ok: false, code, error: 'The reason.' } });
       assert.equal(all(r, 'SectionMessage')[0].props.title, title);
       assert.equal(rowsOf(r).length, 0);
@@ -304,7 +304,7 @@ describe('release board', () => {
     const { r } = await mountEntry(boardUrl, replies);
     await click(viewChecks(r, 'version:1'));
     assert.match(textOf(modal(r)), /CLEAR TO SHIP/);
-    replies.listGates = { ok: false, code: 'ERROR', error: 'ShipFence could not load the release gates. Try again.' };
+    replies.listGates = { ok: false, code: 'ERROR', error: 'Janus could not load the release gates. Try again.' };
     await click(button(r, 'Re-run all gates')[0]);
     assert.equal(all(r, 'Modal').length, 0);
     assert.equal(rowsOf(r).length, 0);
@@ -314,7 +314,7 @@ describe('release board', () => {
 
   test('a bridge that rejects is shown as a failed load, in general words', async () => {
     const { r } = await mountEntry(boardUrl, { listGates: new Error('network: secret detail') });
-    assert.match(text(r), /ShipFence could not reach the app\. Try again\./);
+    assert.match(text(r), /Janus could not reach the app\. Try again\./);
     assert.ok(!text(r).includes('secret detail'));
     assert.equal(rowsOf(r).length, 0);
   });
@@ -376,6 +376,51 @@ describe('release board', () => {
     assert.match(text(r), /Override by Ana Lead\. It has ended\./);
   });
 
+  // The two tests above still pass without the ref that remembers which ended override the
+  // board has already been read for: while the board stays on screen, the list of ended
+  // overrides does not change, so the effect does not run again. The ref is what holds when
+  // the board leaves the screen and comes back with the same ended override on it.
+  test('an override that has ended starts one read, not one more each time the board comes back still showing it', async () => {
+    const stillThere = ok(withOverride(at(2)));
+    const replies = { listGates: stillThere };
+    const { r, calls } = await mountEntry(boardUrl, replies);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(headings(r, 'h3'), ['CLEAR TO SHIP (OVERRIDDEN)']);
+
+    // Still running a minute before its end: the clock starts nothing.
+    await act(async () => mock.timers.tick(60000));
+    await settle();
+    assert.equal(calls.length, 1);
+
+    // The clock passes the end: exactly one more read. This one fails, so the board leaves the screen.
+    replies.listGates = { ok: false, code: 'ERROR', error: 'Janus could not load the release gates. Try again.' };
+    await act(async () => mock.timers.tick(60000));
+    await settle();
+    assert.deepEqual(calls, [['listGates', undefined], ['listGates', undefined]]);
+    assert.equal(rowsOf(r).length, 0);
+    assert.equal(all(r, 'SectionMessage')[0].props.title, 'Release gates could not be loaded');
+
+    // Further ticks read nothing.
+    await act(async () => mock.timers.tick(60000));
+    await settle();
+    await act(async () => mock.timers.tick(5 * 60000));
+    await settle();
+    assert.equal(calls.length, 2);
+
+    // The person tries again and the app still returns the ended override. That is their
+    // read, the third. The board does not add a fourth of its own for the same override.
+    replies.listGates = stillThere;
+    await click(button(r, 'Try again')[0]);
+    await settle();
+    assert.equal(calls.length, 3, 'the click, and no read started by the board itself');
+    assert.match(text(r), /Override by Ana Lead\. It has ended\./);
+    await act(async () => mock.timers.tick(60000));
+    await settle();
+    await act(async () => mock.timers.tick(30 * 60000));
+    await settle();
+    assert.equal(calls.length, 3);
+  });
+
   test('an override that ends while its detail is open: the detail shows the new answer too', async () => {
     const replies = { listGates: ok(withOverride(at(10))) };
     const { r } = await mountEntry(boardUrl, replies);
@@ -407,11 +452,11 @@ describe('release board', () => {
     // Only a block an override could cover says where one is recorded.
     await click(viewChecks(r, 'version:3'));
     assert.ok(textOf(modal(r)).includes(BOARD_OVERRIDE_NOTE));
-    assert.equal(BOARD_OVERRIDE_NOTE, 'To record an override, open the release issue and use the ShipFence panel.');
+    assert.equal(BOARD_OVERRIDE_NOTE, 'To record an override, open the release issue and use the Janus panel.');
   });
 
   test('the board could not be read in time: an error with the reason and a way to try again', async () => {
-    const { r } = await mountEntry(boardUrl, { listGates: { ok: false, code: 'BOARD_TIMEOUT', error: 'ShipFence could not load the release gates in time. Try again.' } });
+    const { r } = await mountEntry(boardUrl, { listGates: { ok: false, code: 'BOARD_TIMEOUT', error: 'Janus could not load the release gates in time. Try again.' } });
     const message = all(r, 'SectionMessage')[0];
     assert.deepEqual([message.props.appearance, message.props.title], ['error', 'Release gates could not be loaded']);
     assert.match(textOf(message), /could not load the release gates in time/);
@@ -462,8 +507,8 @@ describe('admin page: setup check', () => {
     // The exact time is in the text, not behind a hover. The one hover left is the full policy fingerprint.
     assert.deepEqual(box.findAll((n) => n.type === 'Tooltip').map((n) => n.props.content), ['ab'.repeat(32)]);
     assert.deepEqual(setupRows(r), ['OK', 'OK', 'OK', 'OK', 'OK', 'OK', 'OK', 'OK', 'Not checked']);
-    assert.match(textOf(box), /Jira search OK ShipFence can search Jira issues\./);
-    assert.match(textOf(box), /External MCP access Not checked Not checked: ShipFence cannot detect whether external MCP access is switched on for this site\. To check it by hand, follow "Enable the MCP tools for external clients" in the README\./);
+    assert.match(textOf(box), /Jira search OK Janus can search Jira issues\./);
+    assert.match(textOf(box), /External MCP access Not checked Not checked: Janus cannot detect whether external MCP access is switched on for this site\. To check it by hand, follow "Enable the MCP tools for external clients" in the README\./);
     // It is the first section on the page: above the tabs.
     const page = text(r);
     assert.ok(page.indexOf('Setup check') < page.indexOf('Start from a preset'));
@@ -478,9 +523,9 @@ describe('admin page: setup check', () => {
     assert.deepEqual(setupRows(r), ['OK', 'Failed', 'Failed', 'Check', 'OK', 'OK', 'OK', 'OK', 'Not checked']);
     const body = textOf(setup(r));
     assert.match(body, /3 of 8 checks need attention\. A gate that uses a failed source is blocked\./);
-    assert.match(body, /Confluence search Failed ShipFence could not search Confluence \(HTTP 401\)\. The runbook rule cannot be checked\. Install ShipFence on Confluence for this site, then run the setup check again\./);
+    assert.match(body, /Confluence search Failed Janus could not search Confluence \(HTTP 401\)\. The runbook rule cannot be checked\. Install Janus on Confluence for this site, then run the setup check again\./);
     assert.match(body, /Incident issue type Check .* or turn off Check incidents\./);
-    assert.match(body, /Jira search OK ShipFence can search Jira issues\. Confluence search/);
+    assert.match(body, /Jira search OK Janus can search Jira issues\. Confluence search/);
   });
 
   test('it sits with the blocked-policy notice: both are shown, the setup check first', async () => {
@@ -510,11 +555,11 @@ describe('admin page: setup check', () => {
   test('a check that could not run says so and leaves no old rows on screen', async () => {
     const replies = { getPolicy: ok(policyState()), healthCheck: health() };
     const { r } = await mountEntry(adminUrl, replies);
-    replies.healthCheck = { ok: false, code: 'ERROR', error: 'ShipFence could not complete the request. Try again.', invalid: [] };
+    replies.healthCheck = { ok: false, code: 'ERROR', error: 'Janus could not complete the request. Try again.', invalid: [] };
     await click(button(r, 'Run setup check again')[0]);
     const box = setup(r);
     assert.equal(box.findAll((n) => n.type === 'SectionMessage')[0].props.title, 'Setup check could not run');
-    assert.match(textOf(box), /ShipFence could not complete the request\. Try again\./);
+    assert.match(textOf(box), /Janus could not complete the request\. Try again\./);
     assert.deepEqual(setupRows(r), []);
     assert.doesNotMatch(textOf(box), /checks passed/);
     // The policy below is untouched.
@@ -554,16 +599,16 @@ describe('admin page: setup check', () => {
   });
 
   test('someone who is not a Jira admin sees neither the policy nor the setup check, and it is not run', async () => {
-    const { r, calls } = await mountEntry(adminUrl, { getPolicy: { ok: false, code: 'FORBIDDEN', error: 'Only Jira administrators can view or change the ShipFence policy.', invalid: [] }, healthCheck: health() });
+    const { r, calls } = await mountEntry(adminUrl, { getPolicy: { ok: false, code: 'FORBIDDEN', error: 'Only Jira administrators can view or change the Janus policy.', invalid: [] }, healthCheck: health() });
     assert.deepEqual(calls, [['getPolicy', undefined]]);
     assert.match(text(r), /Jira admins only/);
     assert.ok(!text(r).includes('Setup check'));
   });
 
   test('when the policy cannot be loaded, the setup check is still offered: it can say why', async () => {
-    const { r, calls } = await mountEntry(adminUrl, { getPolicy: { ok: false, code: 'ERROR', error: 'ShipFence could not complete the request. Try again.', invalid: [] }, healthCheck: health({ storage: { ok: false, step: 'read' } }) });
+    const { r, calls } = await mountEntry(adminUrl, { getPolicy: { ok: false, code: 'ERROR', error: 'Janus could not complete the request. Try again.', invalid: [] }, healthCheck: health({ storage: { ok: false, step: 'read' } }) });
     assert.deepEqual(calls.map(([name]) => name), ['getPolicy', 'healthCheck']);
     assert.match(text(r), /Policy not available/);
-    assert.match(textOf(setup(r)), /App storage Failed ShipFence could not read its test record back\./);
+    assert.match(textOf(setup(r)), /App storage Failed Janus could not read its test record back\./);
   });
 });

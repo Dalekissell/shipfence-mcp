@@ -332,7 +332,7 @@ beforeEach(() => {
   failSetOn = null;
   adminReply = null;
   storageOrder = 1;
-  delete process.env.SHIPFENCE_POLICY;
+  delete process.env.JANUS_POLICY;
 });
 
 describe('admin resolver', () => {
@@ -489,7 +489,7 @@ describe('admin resolver', () => {
   });
 
   test('reset removes the stored policy, falls back to the variable and defaults, and is recorded', async () => {
-    process.env.SHIPFENCE_POLICY = JSON.stringify({ maxStaleDocDays: 14 });
+    process.env.JANUS_POLICY = JSON.stringify({ maxStaleDocDays: 14 });
     await invoke('savePolicy', { policy: form({ maxStaleDocDays: '7', failClosed: false }) });
     // History is ordered by its millisecond timestamp, so the two changes must not share one.
     await new Promise((resolve) => setTimeout(resolve, 5));
@@ -510,7 +510,7 @@ describe('admin resolver', () => {
     failSetOn = 'policy:v1';
     const res = await invoke('savePolicy', { policy: form({ maxStaleDocDays: '7' }) });
     assert.equal(res.ok, false);
-    assert.equal(res.error, 'ShipFence could not complete the request. Try again.');
+    assert.equal(res.error, 'Janus could not complete the request. Try again.');
   });
 });
 
@@ -758,12 +758,12 @@ describe('admin resolver: presets, the release limit and change freeze windows',
     failSetOn = 'policy-history:v1:';
     const res = await add();
     assert.equal(res.ok, false);
-    assert.equal(res.error, 'ShipFence could not complete the request. Try again.');
+    assert.equal(res.error, 'Janus could not complete the request. Try again.');
     assert.equal(store.has('policy:v1'), false);
   });
 
   test('an invalid stored value for a new key is reported as blocking, and the page still loads', async () => {
-    process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: [{ id: 'x', name: 'X', from: 'soon', to: 'later' }], maxUnfinishedIssues: 'many', maxStaleDocDays: 0 });
+    process.env.JANUS_POLICY = JSON.stringify({ freezeWindows: [{ id: 'x', name: 'X', from: 'soon', to: 'later' }], maxUnfinishedIssues: 'many', maxStaleDocDays: 0 });
     const res = await invoke('getPolicy');
     assert.equal(res.ok, true);
     assert.deepEqual(res.data.invalid.sort(), ['freezeWindows', 'maxStaleDocDays', 'maxUnfinishedIssues']);
@@ -773,7 +773,7 @@ describe('admin resolver: presets, the release limit and change freeze windows',
   });
 
   test('a freeze window save never replaces another invalid stored value on the side: it is rejected by name', async () => {
-    process.env.SHIPFENCE_POLICY = JSON.stringify({ maxUnfinishedIssues: 'many' });
+    process.env.JANUS_POLICY = JSON.stringify({ maxUnfinishedIssues: 'many' });
     const res = await add();
     assert.equal(res.ok, false);
     assert.deepEqual(res.invalid, ['maxUnfinishedIssues']);
@@ -821,13 +821,13 @@ describe('admin resolver: presets, the release limit and change freeze windows',
     });
 
     test('when the invalid value comes from the variable, Save policy leaves the storage record without one', async () => {
-      process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none' });
+      process.env.JANUS_POLICY = JSON.stringify({ freezeWindows: 'none' });
       const saved = await invoke('savePolicy', { policy: form({ maxStaleDocDays: '7' }) });
       assert.equal(saved.ok, true);
       assert.deepEqual(saved.data.blocking, ['freezeWindows']);
       assert.equal(Object.hasOwn(store.get('policy:v1'), 'freezeWindows'), false);
       // So correcting the variable is enough: nothing stale was copied into storage.
-      process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: [] });
+      process.env.JANUS_POLICY = JSON.stringify({ freezeWindows: [] });
       assert.deepEqual((await invoke('getPolicy')).data.blocking, []);
     });
 
@@ -899,7 +899,7 @@ describe('admin resolver: presets, the release limit and change freeze windows',
     });
 
     test('clear-invalid works when the invalid value comes from the variable', async () => {
-      process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: 'none', maxStaleDocDays: 14 });
+      process.env.JANUS_POLICY = JSON.stringify({ freezeWindows: 'none', maxStaleDocDays: 14 });
       assert.deepEqual((await invoke('getPolicy')).data.blocking, ['freezeWindows']);
       const cleared = await clearInvalid();
       assert.equal(cleared.ok, true);
@@ -973,7 +973,7 @@ describe('admin resolver: presets, the release limit and change freeze windows',
     });
 
     test('a reset that leaves a value invalid (it comes from the variable) does not claim it was replaced', async () => {
-      process.env.SHIPFENCE_POLICY = JSON.stringify({ maxUnfinishedIssues: 'many' });
+      process.env.JANUS_POLICY = JSON.stringify({ maxUnfinishedIssues: 'many' });
       store.set('policy:v1', { maxStaleDocDays: 7 });
       const reset = await invoke('resetPolicy');
       assert.deepEqual(reset.data.history[0].changes, [{ key: 'maxStaleDocDays', from: 7, to: 30 }]);
@@ -1001,7 +1001,7 @@ describe('admin resolver: presets, the release limit and change freeze windows',
     });
 
     test('it wins over a readable variable: what the variable says is not used for the two keys', async () => {
-      process.env.SHIPFENCE_POLICY = JSON.stringify({ freezeWindows: [], maxUnfinishedIssues: 5, maxStaleDocDays: 14 });
+      process.env.JANUS_POLICY = JSON.stringify({ freezeWindows: [], maxUnfinishedIssues: 5, maxStaleDocDays: 14 });
       store.set('policy:v1', 'garbage');
       const page = await invoke('getPolicy');
       assert.deepEqual(page.data.blocking, ['freezeWindows', 'maxUnfinishedIssues']);

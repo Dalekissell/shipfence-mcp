@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Seed a ShipFence demo scenario into an existing Jira project and Confluence space.
+# Seed a Janus demo scenario into an existing Jira project and Confluence space.
 #
 #   payments v2.4.0  -> BLOCK  (open security-critical bug in the release)
 #   checkout v2.4.1  -> WARN   (rollback runbook stale; see DEMO_SCRIPT.md for timing)
@@ -8,7 +8,7 @@
 # Required env: JIRA_SITE (yoursite.atlassian.net), ATLASSIAN_EMAIL, ATLASSIAN_API_TOKEN
 # Optional env: SHIP_PROJECT (default SHIP), CONFLUENCE_SPACE (default OPS),
 #               TASK_TYPE (default Task), BUG_TYPE (default Bug)
-# Needs: curl, jq. Everything created carries the label shipfence-demo.
+# Needs: curl, jq. Everything created carries the label janus-demo.
 set -euo pipefail
 
 : "${JIRA_SITE:?set JIRA_SITE, e.g. yoursite.atlassian.net}"
@@ -51,10 +51,10 @@ SPACE_ID="$(api GET "/wiki/api/v2/spaces?keys=$SPACE" | jq -r '.results[0].id //
 [[ -n "$SPACE_ID" ]] || { echo "Confluence space $SPACE not found" >&2; exit 1; }
 
 existing="$(api POST /rest/api/3/search/jql "$(jq -nc --arg p "$PROJECT" \
-  '{jql: "project = \"\($p)\" AND labels = shipfence-demo", fields: ["summary"], maxResults: 20}')" \
+  '{jql: "project = \"\($p)\" AND labels = janus-demo", fields: ["summary"], maxResults: 20}')" \
   | jq -r '[.issues[].key] | join(" ")')"
 if [[ -n "$existing" ]]; then
-  echo "Already seeded ($existing). Delete issues labelled shipfence-demo to reseed." >&2
+  echo "Already seeded ($existing). Delete issues labelled janus-demo to reseed." >&2
   exit 1
 fi
 
@@ -69,7 +69,7 @@ version() {
 issue() {
   local type="$1" summary="$2" fix="$3"; shift 3
   local labels
-  labels="$(printf '%s\n' shipfence-demo "$@" | jq -R . | jq -sc .)"
+  labels="$(printf '%s\n' janus-demo "$@" | jq -R . | jq -sc .)"
   api POST /rest/api/3/issue "$(jq -nc --arg p "$PROJECT" --arg t "$type" --arg s "$summary" --arg v "$fix" --argjson l "$labels" \
     '{fields: {project: {key: $p}, issuetype: {name: $t}, summary: $s, labels: $l, fixVersions: [{name: $v}]}}')" \
     | jq -r '.key'
@@ -82,7 +82,7 @@ page() {
       body: {representation: "storage", value: ("<h2>Rollback: " + $svc + "</h2><ol><li>Freeze deploys in the release channel.</li><li>Redeploy the previous tag.</li><li>Verify health checks and error rate for 15 minutes.</li><li>Post the incident note.</li></ol>")}
     }')" | jq -r '.id')"
   api POST "/wiki/rest/api/content/$id/label" \
-    "$(jq -nc --arg svc "$service" '[{prefix: "global", name: "runbook"}, {prefix: "global", name: "shipfence-demo"}, {prefix: "global", name: $svc}]')" >/dev/null
+    "$(jq -nc --arg svc "$service" '[{prefix: "global", name: "runbook"}, {prefix: "global", name: "janus-demo"}, {prefix: "global", name: $svc}]')" >/dev/null
   echo "$id"
 }
 
@@ -107,6 +107,6 @@ Seeded on $BASE
   $CHK  checkout v2.4.1  expect WARN once its runbook is older than maxStaleDocDays
   $SRC  search   v2.5.0  expect PASS
 
-Try:  /shipfence-check $PAY
+Try:  /janus-check $PAY
 Fix:  move $SEC to Done, then re-run the gate.
 EOF

@@ -9,7 +9,7 @@ async function call(name, payload) {
   try {
     return await invoke(name, payload);
   } catch {
-    return { ok: false, code: 'ERROR', error: 'ShipFence could not reach the app. Try again.' };
+    return { ok: false, code: 'ERROR', error: 'Janus could not reach the app. Try again.' };
   }
 }
 

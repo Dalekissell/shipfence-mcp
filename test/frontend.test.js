@@ -223,7 +223,7 @@ describe('release board', () => {
     assert.match(board, /header="No unreleased versions"\s+headingLevel=\{2\}/);
     assert.match(board, /<GateDetail gate=\{row\.gate\} error=\{row\.gate \? null : row\.error\} headingLevel="h2"/);
     assert.match(board, /<VerdictSlab gate=\{row\.gate\} now=\{now\} headingLevel="h3" \/>/);
-    assert.match(board, /Overrides are recorded on an issue, in its ShipFence panel\./);
+    assert.match(board, /Overrides are recorded on an issue, in its Janus panel\./);
   });
 
   test('every state has its own words, and the icons, colours and lozenges are ones this version has', () => {

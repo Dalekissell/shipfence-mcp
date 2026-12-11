@@ -17,7 +17,7 @@ import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks
 // Said on a run that gets no receipt by design. Plain, so an agent can repeat it.
 export const NO_RECEIPT_FOR_SCOPE =
   'No receipt for this run. Receipts are kept for an issue, for a whole project, and for a release whose exact name exists in the project, when no service name is given.';
-export const NO_RECEIPT_RELEASE_UNCONFIRMED = 'No receipt for this run. ShipFence could not confirm that the release exists in the project.';
+export const NO_RECEIPT_RELEASE_UNCONFIRMED = 'No receipt for this run. Janus could not confirm that the release exists in the project.';
 // Confirming the release must not hold a verdict up. Past this, the run is not recorded.
 export const VERSION_LOOKUP_BUDGET_MS = 2000;
 
@@ -190,13 +190,13 @@ async function loadPolicyForRun() {
   if (variableUnreadable) {
     notes.push({
       rule: 'POLICY_CONFIG',
-      message: `The SHIPFENCE_POLICY variable could not be read: it is not a JSON object. Nothing in it is applied. ${blockUntil} unless a saved policy sets them.`,
+      message: `The JANUS_POLICY variable could not be read: it is not a JSON object. Nothing in it is applied. ${blockUntil} unless a saved policy sets them.`,
     });
   }
   if (storageUnreadable) {
     notes.push({
       rule: 'POLICY_CONFIG',
-      message: `The stored policy could not be read: the storage record is damaged. Nothing in it is applied. ${blockUntil} until a Jira admin repairs it on the ShipFence policy page.`,
+      message: `The stored policy could not be read: the storage record is damaged. Nothing in it is applied. ${blockUntil} until a Jira admin repairs it on the Janus policy page.`,
     });
   }
   return { storedPolicy, policy: normalizePolicy(storedPolicy).policy, notes };
@@ -233,7 +233,7 @@ const carriesVersion = (issue, name) => (issue.fixVersions || []).some((v) => re
 
 export class VersionsUnavailableError extends Error {
   constructor() {
-    super("ShipFence could not read this project's versions. Try again. If it keeps failing, ask a Jira admin to run the setup check on the ShipFence policy page.");
+    super("Janus could not read this project's versions. Try again. If it keeps failing, ask a Jira admin to run the setup check on the Janus policy page.");
     this.code = 'VERSIONS_UNAVAILABLE';
   }
 }
@@ -241,7 +241,7 @@ export class VersionsUnavailableError extends Error {
 /** The board could not get as far as a single row inside its time budget. Nothing is shown. */
 export class BoardTimeoutError extends Error {
   constructor() {
-    super('ShipFence could not load the release gates in time. Try again.');
+    super('Janus could not load the release gates in time. Try again.');
     this.code = 'BOARD_TIMEOUT';
   }
 }

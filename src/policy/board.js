@@ -16,7 +16,7 @@ export const MAX_VERSIONS = 15;
 export const CONCURRENCY = 5;
 
 export const ROW_ERROR = 'The gate could not run. Re-run all gates to try again.';
-export const BOARD_OVERRIDE_NOTE = 'To record an override, open the release issue and use the ShipFence panel.';
+export const BOARD_OVERRIDE_NOTE = 'To record an override, open the release issue and use the Janus panel.';
 
 const RELEASE_DATE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 const byCodeUnit = (a, b) => (a < b ? -1 : a > b ? 1 : 0);

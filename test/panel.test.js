@@ -86,14 +86,14 @@ describe('rule cards', () => {
     const runbook = g.rules.find((r) => r.rule === 'RUNBOOK_FRESHNESS');
     assert.equal(runbook.status, 'WARN');
     assert.equal(ruleKind(runbook), 'unverified');
-    assert.deepEqual(unverifiedText(runbook), { body: 'ShipFence could not read Confluence. Policy treats this as a warning, not a block.', error: 'Error: confluence returned HTTP 503' });
+    assert.deepEqual(unverifiedText(runbook), { body: 'Janus could not read Confluence. Policy treats this as a warning, not a block.', error: 'Error: confluence returned HTTP 503' });
     assert.equal(topReason(g, NOW), 'Could not verify Confluence. Policy treats this as a warning.');
   });
   test('could-not-verify text names the source in plain words and keeps the error apart', () => {
     const g = gate({ sources: down('jira', 'incidents') });
-    assert.equal(unverifiedText(g.rules[0]).body, 'ShipFence could not read Jira issues, so it cannot say this check passes. No override can cover this. Ask a Jira admin to run the setup check on the ShipFence policy page. It shows whether ShipFence can read Jira issues.');
+    assert.equal(unverifiedText(g.rules[0]).body, 'Janus could not read Jira issues, so it cannot say this check passes. No override can cover this. Ask a Jira admin to run the setup check on the Janus policy page. It shows whether Janus can read Jira issues.');
     // The advice points at the setup check, which has a row for each source (test/health.test.js).
-    for (const rule of g.rules.slice(0, 2)) assert.match(unverifiedText(rule).body, /run the setup check on the ShipFence policy page\. It shows whether ShipFence can read (Jira issues|incidents)\.$/);
+    for (const rule of g.rules.slice(0, 2)) assert.match(unverifiedText(rule).body, /run the setup check on the Janus policy page\. It shows whether Janus can read (Jira issues|incidents)\.$/);
     assert.match(unverifiedText(g.rules[1]).body, /could not read incidents,/);
     assert.equal(unverifiedText(g.rules[0]).error, 'Error: jira returned HTTP 503');
     assert.equal(unverifiedText({ status: 'BLOCK', code: 'SOURCE_UNAVAILABLE' }).error, null);
@@ -103,10 +103,10 @@ describe('rule cards', () => {
     const rule = release.rules.find((r) => r.rule === 'RELEASE_SCOPE_COMPLETE');
     assert.equal(ruleKind(rule), 'unverified');
     assert.deepEqual(unverifiedText(rule), {
-      body: "ShipFence could not read the issue's fix version name, so it cannot say this check passes. No override can cover this. Give the fix version a name with letters or numbers.",
+      body: "Janus could not read the issue's fix version name, so it cannot say this check passes. No override can cover this. Give the fix version a name with letters or numbers.",
       error: 'Error: the fix version name has no usable characters',
     });
-    assert.equal(topReason(release, NOW), "Could not verify the issue's fix version name. The release is blocked until ShipFence can read it.");
+    assert.equal(topReason(release, NOW), "Could not verify the issue's fix version name. The release is blocked until Janus can read it.");
     assert.deepEqual(overrideAction(release), { show: false, note: 'A source could not be read. Overrides never cover that.' });
   });
   test('worst first: could not verify, blocked, could not verify as a warning, warn, then the rest in engine order', () => {
@@ -169,8 +169,8 @@ describe('the slab', () => {
       'Runbook found, 1 day(s) old.': 'Runbook found, 1 day old.',
       'Freshest runbook is stale: 45 day(s) old, limit 30 days.': 'Freshest runbook is stale: 45 days old, limit 30 days.',
       '0 unfinished issue(s) in release "v1", not counting SHIP-1, within the limit of 0.': '0 unfinished issues in release "v1", not counting SHIP-1, within the limit of 0.',
-      'The stored policy value for maxUnfinishedIssues is not valid, so this rule blocks. A Jira admin must correct it on the ShipFence policy page.':
-        'The stored policy value for "Unfinished issues allowed in a release" is not valid, so this rule blocks. A Jira admin must correct it on the ShipFence policy page.',
+      'The stored policy value for maxUnfinishedIssues is not valid, so this rule blocks. A Jira admin must correct it on the Janus policy page.':
+        'The stored policy value for "Unfinished issues allowed in a release" is not valid, so this rule blocks. A Jira admin must correct it on the Janus policy page.',
       'Invalid policy values ignored (defaults used): maxStaleDocDays, failClosed.': 'Invalid policy values ignored (defaults used): "Runbook is stale after (days)", "Block when a source cannot be read".',
       'No change freeze is active.': 'No change freeze is active.',
     };
@@ -201,7 +201,7 @@ describe('the slab', () => {
     assert.equal(evidenceLabel({ kind: 'issue', id: 'SHIP-7' }), 'SHIP-7');
   });
   test('an unreadable source outranks a failure, and is worded for a person', () => {
-    assert.equal(topReason(gate({ issues: [BLOCKER], sources: down('confluence') }), NOW), 'Could not verify Confluence. The release is blocked until ShipFence can read it.');
+    assert.equal(topReason(gate({ issues: [BLOCKER], sources: down('confluence') }), NOW), 'Could not verify Confluence. The release is blocked until Janus can read it.');
     assert.equal(topReason(gate({ sources: down('jira'), policy: { failClosed: false } }), NOW), 'Could not verify Jira issues. Policy treats this as a warning.');
   });
   test('an overridden gate names the approver and the time left', () => {
