@@ -87,10 +87,13 @@ const NOT_CHECKED = [CODE.INCIDENT_CHECK_OFF, CODE.RELEASE_SCOPE_NOT_CHECKED];
 const STATUS_WORDS = { PASS: 'Pass', WARN: 'Warn', BLOCK: 'Blocked' };
 const SOURCE_NAMES = { jira: 'Jira issues', incidents: 'incidents', confluence: 'Confluence', release: "the issue's fix version name" };
 const sourceName = (rule) => (Object.hasOwn(SOURCE_NAMES, rule?.source) ? SOURCE_NAMES[rule.source] : 'a source');
-// What to do about it, in words that are true of this version: there is no setup check to
-// point at yet. A fix version name is fixed on the version itself.
+// What to do about it. The setup check on the ShipFence policy page has a row for each
+// source named here (policy/health.js), so the advice points at something that is there.
+// A fix version name is fixed on the version itself.
 const sourceAdvice = (rule) =>
-  rule?.source === 'release' ? 'Give the fix version a name with letters or numbers.' : `Ask a Jira admin to check that ShipFence is installed for this site and can read ${sourceName(rule)}.`;
+  rule?.source === 'release'
+    ? 'Give the fix version a name with letters or numbers.'
+    : `Ask a Jira admin to run the setup check on the ShipFence policy page. It shows whether ShipFence can read ${sourceName(rule)}.`;
 
 /** `unverified` (a source could not be read), `blocked`, `warn`, `off` (not checked) or `pass`. */
 export function ruleKind(rule) {

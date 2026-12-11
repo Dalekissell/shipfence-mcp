@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ForgeReconciler, {
   Box,
   Button,
@@ -8,6 +8,7 @@ import ForgeReconciler, {
   ErrorMessage,
   Heading,
   HelperMessage,
+  Icon,
   Inline,
   Label,
   LoadingButton,
@@ -159,6 +160,113 @@ async function call(name, payload) {
   } catch {
     return { ok: false, error: 'ShipFence could not reach the app. Try again.', invalid: [] };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Setup check
+// ---------------------------------------------------------------------------
+// The rows arrive worded from the app (policy/health.js). This only draws them.
+const HEALTH_LOOK = {
+  ok: { glyph: 'check-circle', color: 'color.icon.success', lozenge: 'success', word: 'OK' },
+  warn: { glyph: 'warning', color: 'color.icon.warning', lozenge: 'moved', word: 'Check' },
+  fail: { glyph: 'cross-circle', color: 'color.icon.danger', lozenge: 'removed', word: 'Failed' },
+  info: { glyph: 'info', color: 'color.icon.subtle', lozenge: 'default', word: 'Not checked' },
+};
+
+function SetupRow({ row }) {
+  // A status this page does not know is drawn as failed, never as OK.
+  const look = HEALTH_LOOK[row.status] || HEALTH_LOOK.fail;
+  const detail = (
+    <Text size="small" color="color.text.subtle">
+      {row.detail}
+    </Text>
+  );
+  return (
+    <Inline space="space.100" alignBlock="start">
+      {/* The lozenge says the status in words, so the icon is decoration only. */}
+      <Icon glyph={look.glyph} label="" color={look.color} />
+      <Stack space="space.025" grow="fill">
+        <Inline spread="space-between" alignBlock="center" shouldWrap space="space.100">
+          <Text weight="semibold">{row.name}</Text>
+          <Lozenge appearance={look.lozenge}>{look.word}</Lozenge>
+        </Inline>
+        {row.value ? <Tooltip content={row.value}>{detail}</Tooltip> : detail}
+        {row.fix && <Text size="small">{row.fix}</Text>}
+      </Stack>
+    </Inline>
+  );
+}
+
+// Runs when the page opens and when asked. It shows whether the app can read what a gate
+// needs, so a "Could not verify" on a gate can be traced to its cause here.
+function SetupCheck() {
+  const [check, setCheck] = useState(null);
+  const [error, setError] = useState(null);
+  const [checking, setChecking] = useState(true);
+
+  // False once this section has left the page. An answer that arrives after that is dropped.
+  const onPage = useRef(true);
+
+  const run = async () => {
+    setChecking(true);
+    const res = await call('healthCheck');
+    if (!onPage.current) return;
+    setChecking(false);
+    if (res.ok) {
+      setError(null);
+      setCheck(res.data);
+    } else {
+      // A check that did not run leaves no old rows on screen as if they were current.
+      setCheck(null);
+      setError(res.error);
+    }
+  };
+
+  useEffect(() => {
+    onPage.current = true;
+    run();
+    return () => {
+      onPage.current = false;
+    };
+  }, []);
+
+  return (
+    <Box xcss={card}>
+      <Stack space="space.150">
+        <Inline spread="space-between" alignBlock="center" shouldWrap space="space.100">
+          <Heading size="small" as="h2">
+            Setup check
+          </Heading>
+          <LoadingButton onClick={run} isLoading={checking}>
+            Run setup check again
+          </LoadingButton>
+        </Inline>
+        {!check && !error && (
+          <Inline space="space.100" alignBlock="center">
+            <Spinner size="small" label="Running setup check" />
+            <Text color="color.text.subtle">Running setup check.</Text>
+          </Inline>
+        )}
+        {error && (
+          <SectionMessage appearance="error" title="Setup check could not run">
+            <Text>{error}</Text>
+          </SectionMessage>
+        )}
+        {check && (
+          <>
+            <Text color="color.text.subtle">
+              {check.summary.line} Checked {ago(check.checkedAt)} ({utc(check.checkedAt)}).
+            </Text>
+            <Stack space="space.100">
+              {check.rows.map((row) => (
+                <SetupRow key={row.id} row={row} />
+              ))}
+            </Stack>
+          </>
+        )}
+      </Stack>
+    </Box>
+  );
 }
 
 function Field({ field, value, invalid, storedInvalid, onChange }) {
@@ -595,10 +703,14 @@ function App() {
     );
   }
   if (!state) {
+    // The setup check is still offered: it can say why the policy did not load.
     return (
-      <SectionMessage appearance="error" title="Policy not available">
-        <Text>{message.text}</Text>
-      </SectionMessage>
+      <Stack space="space.300">
+        <SetupCheck />
+        <SectionMessage appearance="error" title="Policy not available">
+          <Text>{message.text}</Text>
+        </SectionMessage>
+      </Stack>
     );
   }
   // The page below reads the form. Never draw it without one.
@@ -653,6 +765,7 @@ function App() {
           </Tooltip>
         )}
       </Stack>
+      <SetupCheck />
       {blocking.length > 0 && (
         <SectionMessage appearance="error" title="A stored value is not valid, so gates are blocked">
           <Stack space="space.100">

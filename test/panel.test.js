@@ -91,9 +91,9 @@ describe('rule cards', () => {
   });
   test('could-not-verify text names the source in plain words and keeps the error apart', () => {
     const g = gate({ sources: down('jira', 'incidents') });
-    assert.equal(unverifiedText(g.rules[0]).body, 'ShipFence could not read Jira issues, so it cannot say this check passes. No override can cover this. Ask a Jira admin to check that ShipFence is installed for this site and can read Jira issues.');
-    // The advice names nothing this version does not have: there is no setup check to send anyone to.
-    for (const rule of g.rules.slice(0, 2)) assert.doesNotMatch(unverifiedText(rule).body, /setup|policy page/i);
+    assert.equal(unverifiedText(g.rules[0]).body, 'ShipFence could not read Jira issues, so it cannot say this check passes. No override can cover this. Ask a Jira admin to run the setup check on the ShipFence policy page. It shows whether ShipFence can read Jira issues.');
+    // The advice points at the setup check, which has a row for each source (test/health.test.js).
+    for (const rule of g.rules.slice(0, 2)) assert.match(unverifiedText(rule).body, /run the setup check on the ShipFence policy page\. It shows whether ShipFence can read (Jira issues|incidents)\.$/);
     assert.match(unverifiedText(g.rules[1]).body, /could not read incidents,/);
     assert.equal(unverifiedText(g.rules[0]).error, 'Error: jira returned HTTP 503');
     assert.equal(unverifiedText({ status: 'BLOCK', code: 'SOURCE_UNAVAILABLE' }).error, null);

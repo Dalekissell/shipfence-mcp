@@ -27,6 +27,7 @@ describe('manifest shape', () => {
       ...modules.action.map((a) => a.function),
       modules['jira:issuePanel'][0].resolver.function,
       modules['jira:adminPage'][0].resolver.function,
+      modules['jira:projectPage'][0].resolver.function,
       ...modules['jira:workflowValidator'].map((v) => v.function),
     ];
     for (const key of refs) assert.ok(functions.has(key), key);
@@ -59,7 +60,34 @@ describe('manifest shape', () => {
     for (const a of modules.action) assert.ok(a.description.length <= 255, `${a.key}: ${a.description.length}`);
   });
 
-  test('resources stay within the platform limit of 10', () => {
+  test('the release board is one native project page with its own resource and resolver, and no icon', () => {
+    assert.equal(modules['jira:projectPage'].length, 1);
+    const page = modules['jira:projectPage'][0];
+    assert.deepEqual(page, { key: 'shipfence-board', title: 'Release gates', resource: 'board-ui', render: 'native', resolver: { function: 'board-resolver' } });
+    assert.equal(functions.get('board-resolver').handler, 'resolvers/board.handler');
+    // Each screen has its own resolver function: the board cannot reach the panel's or the admin's definitions.
+    const resolvers = [modules['jira:issuePanel'][0], modules['jira:adminPage'][0], page].map((m) => m.resolver.function);
+    assert.equal(new Set(resolvers).size, 3);
+  });
+
+  test('every screen is native UI Kit and names a resource that exists', () => {
+    const resources = new Map(manifest.resources.map((r) => [r.key, r.path]));
+    for (const screen of [modules['jira:issuePanel'][0], modules['jira:adminPage'][0], modules['jira:projectPage'][0]]) {
+      assert.equal(screen.render, 'native', screen.key);
+      assert.ok(resources.has(screen.resource), screen.resource);
+    }
+  });
+
+  test('resources are exactly three: panel, admin and board', () => {
+    assert.deepEqual(manifest.resources, [
+      { key: 'panel-ui', path: 'src/frontend/index.jsx' },
+      { key: 'admin-ui', path: 'src/frontend/admin.jsx' },
+      { key: 'board-ui', path: 'src/frontend/board.jsx' },
+    ]);
     assert.ok(manifest.resources.length <= 10);
+  });
+
+  test('the app has no egress and no other permissions than its scopes', () => {
+    assert.deepEqual(Object.keys(manifest.permissions), ['scopes']);
   });
 });

@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 // Every file that renders UI Kit components. gate-detail.jsx is the body the panel renders.
-const SCREENS = ['src/frontend/index.jsx', 'src/frontend/gate-detail.jsx', 'src/frontend/admin.jsx'];
+const SCREENS = ['src/frontend/index.jsx', 'src/frontend/gate-detail.jsx', 'src/frontend/admin.jsx', 'src/frontend/board.jsx'];
 const typesDir = (pkg, ...rest) => join(dirname(createRequire(import.meta.url).resolve(`${pkg}/package.json`)), ...rest);
 
 // The package's main file is out/index.js. It is located, not loaded: loading needs the bridge.
@@ -68,7 +68,7 @@ describe('issue panel', () => {
   });
 
   test('the body is a reusable component that never talks to the app itself', () => {
-    assert.match(detail, /^export function GateDetail\(\{ gate, error, errorCode, running = false, history, onRun, onRecordOverride \}\)/m);
+    assert.match(detail, /^export function GateDetail\(\{ gate, error, errorCode, running = false, history, onRun, onRecordOverride, headingLevel = 'h2', overrideNote, receiptNote \}\)/m);
     assert.ok(!detail.includes('@forge/bridge'));
     assert.ok(!/\binvoke\(|\bcall\(/.test(code(detail)));
     assert.match(entry, /import \{ GateDetail \} from '\.\/gate-detail\.jsx';/);
@@ -94,7 +94,7 @@ describe('issue panel', () => {
 
   test('a failed run clears the old verdict instead of leaving it on screen', () => {
     assert.match(entry, /setGate\(null\);\s*setFailure\(\{ error: res\.error, code: res\.code \}\);/);
-    assert.match(detail, /if \(!gate && !error\) return <LoadingSlab \/>;/);
+    assert.match(detail, /if \(!gate && !error\) return <LoadingSlab headingLevel=\{headingLevel\} \/>;/);
   });
 
   test('every state has its own words: loading, error, no permission, history empty and history failed', () => {
@@ -154,8 +154,123 @@ describe('issue panel', () => {
   });
 });
 
+describe('release board', () => {
+  const board = read('src/frontend/board.jsx');
+  const resolver = read('src/resolvers/board.js');
+  const code = (source) => source.replace(/\{\/\*[\s\S]*?\*\/\}|\/\*[\s\S]*?\*\/|^\s*\/\/.*$/gm, '');
+
+  test('it sends nothing to the app: the project is never a payload', () => {
+    assert.deepEqual([...code(board).matchAll(/\bcall\(('[^)]*)\)/g)].map((m) => m[1]), ["'listGates'"]);
+    assert.equal(code(board).split('invoke(').length - 1, 1, 'one place calls the bridge');
+    assert.ok(!/projectKey\s*:/.test(code(board)));
+  });
+
+  test('the resolver reads the project from the Forge context and never from the payload', () => {
+    assert.match(resolver, /const projectKey = context\?\.extension\?\.project\?\.key;/);
+    assert.ok(!/payload/.test(code(resolver)));
+    // The permission check is made as the viewer and the gates are read as the app. The check
+    // is handed to the board, which asks it first, inside its own time budget.
+    assert.match(resolver, /const canBrowse = \(key\) => viewerCanBrowseProject\(api\.asUser\(\), key\);/);
+    assert.match(resolver, /runGatesForReleases\(projectKey, \{ reader: api\.asApp\(\), via: VIA, canBrowse \}\)/);
+    const gate = read('src/lib/gate.js');
+    const board = gate.slice(gate.indexOf('export async function runGatesForReleases'));
+    assert.ok(board.indexOf('canBrowse(projectKey)') > 0);
+    for (const read of ['loadPolicyForRun()', 'jiraBaseUrl(reader)', 'fetchVersions(reader', 'fetchBlockers(reader']) {
+      assert.ok(board.indexOf('canBrowse(projectKey)') < board.indexOf(read), read);
+    }
+    // Everything the board waits for goes through its budget.
+    for (const read of ['canBrowse(projectKey)', 'loadPolicyForRun()', 'jiraBaseUrl(reader)', 'fetchVersions(reader', 'readIncidents(reader', 'fetchRunbooks(reader', 'fetchBlockers(reader, { projectKey }', 'fetchBlockers(reader, { projectKey, versionId', 'loadOverrides(target, now)']) {
+      assert.ok(board.includes(`within(() => ${read}`) || board.includes(`within(() => Promise.resolve().then(() => ${read}`), read);
+    }
+  });
+
+  test('the slab and the detail are the issue panel\'s own; the board decides no label, order or count itself', () => {
+    assert.match(board, /import \{ ErrorSlab, GateDetail, SLAB, VERDICT_LOZENGE, VerdictSlab \} from '\.\/gate-detail\.jsx';/);
+    assert.match(board, /from '\.\.\/policy\/board\.js';/);
+    for (const helper of ['rowView', 'sortRows', 'summaryCounts', 'spotlight', 'truncationNote', 'boardOverrideNote']) assert.match(board, new RegExp(`\\b${helper}\\(`), helper);
+    for (const literal of ['SOURCE_UNAVAILABLE', 'POLICY_INVALID', "'BLOCK'", "'PASS'", "'WARN'"]) assert.ok(!board.includes(literal), literal);
+  });
+
+  test('a row offers no override and no re-run of its own, and the detail is given no handlers', () => {
+    const detail = /<GateDetail[^>]*\/>/.exec(board)[0];
+    assert.ok(!/onRun|onRecordOverride|history=/.test(detail), detail);
+    assert.match(detail, /overrideNote=\{boardOverrideNote\(row\.gate\)\}/);
+    assert.ok(!board.includes('Record override'));
+  });
+
+  test('a failed load clears the rows instead of leaving old verdicts on screen', () => {
+    assert.match(board, /setBoard\(null\);\s*setOpenKey\(null\);\s*setFailure\(\{ error: res\.error, code: res\.code \}\);/);
+  });
+
+  test('the only timer re-words the clock; nothing is re-run on a timer', () => {
+    const timers = [...code(board).matchAll(/setInterval\(([^;]+);/g)].map((m) => m[1]);
+    assert.deepEqual(timers, ['() => setNow(Date.now()), TICK_MS)']);
+    assert.ok(!/setTimeout/.test(code(board)));
+  });
+
+  test('the one read the clock can start is for an override that has ended, once for each, as on the issue panel', () => {
+    assert.match(board, /const reloadedFor = useRef\(''\);/);
+    assert.match(board, /const ended = board \? endedOverrides\(board\.rows, now\)\.join\(' '\) : '';/);
+    assert.match(board, /if \(ended === '' \|\| reloadedFor\.current === ended\) return;\s*reloadedFor\.current = ended;\s*load\(\);/);
+    // Two effects call load: opening the page, and an ended override. Nothing else does on its own.
+    const effects = [...code(board).matchAll(/useEffect\(\(\) => \{([\s\S]*?)\n  \}, \[[^\]]*\]\);/g)].map((m) => m[1]);
+    assert.equal(effects.filter((body) => /\bload\(\)/.test(body)).length, 2);
+  });
+
+  test('times are in the text, the empty state has its heading level, and the dialog puts the verdict above the cards', () => {
+    assert.ok(!board.includes('Tooltip'));
+    assert.match(board, /Results are from \{relativeTime\(board\.checkedAt, now\)\} \(\{utcTime\(board\.checkedAt\)\}\)\./);
+    assert.match(board, /header="No unreleased versions"\s+headingLevel=\{2\}/);
+    assert.match(board, /<GateDetail gate=\{row\.gate\} error=\{row\.gate \? null : row\.error\} headingLevel="h2"/);
+    assert.match(board, /<VerdictSlab gate=\{row\.gate\} now=\{now\} headingLevel="h3" \/>/);
+    assert.match(board, /Overrides are recorded on an issue, in its ShipFence panel\./);
+  });
+
+  test('every state has its own words, and the icons, colours and lozenges are ones this version has', () => {
+    for (const text of ['Release gates', 'Re-run all gates', 'View checks', 'No unreleased versions', 'Not every version is shown', 'You cannot see release gates here', 'Versions could not be loaded', 'Try again', 'Checking every unreleased version.', 'Open version in Jira']) {
+      assert.ok(board.includes(text), text);
+    }
+    const iconTypes = readFileSync(typesDir('@atlaskit/forge-react-types', 'dist/types/components/__generated__/IconProps.codegen.d.ts'), 'utf8');
+    const tokens = readFileSync(typesDir('@atlaskit/tokens', 'dist/types/artifacts/types.d.ts'), 'utf8');
+    const badgeTypes = readFileSync(typesDir('@atlaskit/forge-react-types', 'dist/types/components/__generated__/BadgeProps.codegen.d.ts'), 'utf8');
+    for (const [, glyph] of board.matchAll(/glyph(?:: |=)["']([a-z-]+)["']/g)) assert.ok(iconTypes.includes(`'${glyph}'`), `icon ${glyph}`);
+    const used = [...board.matchAll(/['"]((?:color|space)[a-z0-9.]*)['"]/g)].map((m) => m[1]);
+    assert.ok(used.length >= 10);
+    for (const token of new Set(used)) assert.ok(tokens.includes(`'${token}'`), `token ${token}`);
+    for (const appearance of ['removed', 'default']) assert.ok(badgeTypes.includes(`'${appearance}'`), appearance);
+    assert.ok(!/xcss/.test(board), 'the board adds no styles of its own');
+  });
+
+  test('receipts are called fingerprints of a stored record, never anything stronger', () => {
+    for (const path of ['src/frontend/board.jsx', 'src/policy/board.js', 'src/policy/health.js']) {
+      assert.ok(!/verifiable|cryptographic|\bproof\b|\bsigned\b/i.test(read(path)), path);
+    }
+  });
+});
+
 describe('admin page', () => {
   const admin = read('src/frontend/admin.jsx');
+  test('the setup check is the first section, above the blocked-policy notice and the tabs, and runs through its own resolver call', () => {
+    const page = admin.slice(admin.lastIndexOf('return ('));
+    assert.ok(page.indexOf('<SetupCheck />') > 0);
+    assert.ok(page.indexOf('<SetupCheck />') < page.indexOf('{blocking.length > 0 && ('));
+    assert.ok(page.indexOf('<SetupCheck />') < page.indexOf('<Tabs id="sf-admin-tabs">'));
+    assert.match(admin, /call\('healthCheck'\)/);
+    assert.match(admin, /Run setup check again/);
+    // The rows arrive worded from the app: the page holds no probe logic and no fix text.
+    assert.ok(!admin.includes("from '../policy/health.js'"));
+    assert.match(admin, /const look = HEALTH_LOOK\[row\.status\] \|\| HEALTH_LOOK\.fail;/);
+  });
+  test('the setup check drops an answer that arrives after it has left the page, and shows its time in the text', () => {
+    const section = admin.slice(admin.indexOf('function SetupCheck()'), admin.indexOf('function Field('));
+    assert.match(section, /const onPage = useRef\(true\);/);
+    assert.match(section, /const res = await call\('healthCheck'\);\s*if \(!onPage\.current\) return;/);
+    assert.match(section, /return \(\) => \{\s*onPage\.current = false;\s*\};/);
+    assert.match(section, /Checked \{ago\(check\.checkedAt\)\} \(\{utc\(check\.checkedAt\)\}\)\./);
+  });
+  test('the form is set before the state, so the page never renders a state without its form', () => {
+    assert.match(admin, /setForm\(toForm\(res\.data\.policy\)\);\s*setState\(res\.data\);/);
+  });
   test('three tabs: Policy, Change freezes, Change history', () => {
     assert.deepEqual([...admin.matchAll(/<Tab>([^<]+)<\/Tab>/g)].map((m) => m[1]), ['Policy', 'Change freezes', 'Change history']);
     assert.equal(admin.split('<TabPanel>').length - 1, 3);
@@ -250,7 +365,8 @@ describe('admin page', () => {
     const settings = admin.search(/<Heading size="small" as="h2">\s+Settings\s+<\/Heading>/);
     const firstSection = admin.indexOf('{SECTIONS.map((section) => (');
     assert.ok(preset > 0 && preset < settings && settings < firstSection);
-    assert.equal(admin.split('as="h2"').length - 1, 2);
+    // Three level-two headings on the page: the setup check, the presets and the settings.
+    assert.equal(admin.split('as="h2"').length - 1, 3);
   });
   test('an empty freeze name gets its own short message; a bad one keeps the rules', () => {
     assert.match(admin, /if \(name === ''\) \{\s+errors\.name = 'Enter a name\.';\s+\} else if \(!WINDOW_NAME\.test\(name\)\) \{\s+errors\.name = `Use letters, numbers/);

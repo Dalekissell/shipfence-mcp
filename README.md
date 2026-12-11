@@ -33,7 +33,7 @@ What the rules read:
 - **Change freezes.** The windows in `freezeWindows`. Each has a name, a start and an end. All times are UTC. A window is active from its start up to, but not including, its end. While one is active, every gate on the site returns BLOCK with code `FREEZE_ACTIVE` and names the window and its end time. With no active window the rule passes, and its message names the next window if one starts within 7 days. Windows apply to the whole site and do not repeat.
 - **Release scope.** Only when the gate has a release and `maxUnfinishedIssues` is set. It counts open issues that carry the release's fix version. Issues that are in scope only because they are linked to the gated issue do not count. The gated issue itself is not counted, so a limit of 0 means every other issue in the release is finished. Over the limit is BLOCK with code `UNFINISHED_WORK`. With no limit set, or no release in scope, the rule passes with code `RELEASE_SCOPE_NOT_CHECKED` and says it was not checked. It uses the issues the blocker search already returned, so it adds no Jira call. A fix version counts only when its whole name matches the release, ignoring case: `v1` does not count `v1.1`. If the gated issue's fix version name has characters the gate will not put in a query, such as `2.0 (hotfix)`, the search is not narrowed by it, and the rule still counts against that name, compared in code. If nothing usable is left of the name and a limit is set, the rule returns "Could not verify", like an unreadable source.
 
-Fail closed: if Jira, the incident search or Confluence cannot be read, that rule returns BLOCK with the message "Could not verify". If `failClosed` is false, the rule returns WARN instead. Each Jira search reads every match, up to 1,000 issues. A search with more than 1,000 matches counts as unreadable, because a partial read could hide a blocker. Set a release tag, or `incidentProjectKeys`, to narrow it.
+Fail closed: if Jira, the incident search or Confluence cannot be read, that rule returns BLOCK with the message "Could not verify". If `failClosed` is false, the rule returns WARN instead. Each Jira search reads every match, up to 1,000 issues. A search with more than 1,000 matches counts as unreadable, because a partial read could hide a blocker. So does a reply in which an issue comes without its key or its fields. Set a release tag, or `incidentProjectKeys`, to narrow it.
 
 An invalid stored value for `freezeWindows` or `maxUnfinishedIssues` also fails closed. For every other setting the default is the strict value, so an invalid value falls back to it. For these two the default is "off", so falling back would switch a rule off without notice. Instead that rule returns BLOCK with code `POLICY_INVALID`, whatever `failClosed` says, until the value is repaired. For `maxUnfinishedIssues`, a Jira admin saves a valid value on the policy page. For `freezeWindows`, a Jira admin clears them on the Change freezes tab or resets to defaults; saving the Policy tab does not change them. If the invalid value comes from the `SHIPFENCE_POLICY` variable, correct the variable. Saving on the policy page is strict, so this can only come from the `SHIPFENCE_POLICY` variable or damaged storage. A `SHIPFENCE_POLICY` variable that is not a JSON object counts as an invalid value for both settings, unless a saved policy sets them. So does a stored policy record that is not an object, which means damaged storage. Nothing stored at all is not damage: the defaults apply.
 
@@ -59,13 +59,29 @@ The engine decides this in one place and returns it as `canOverride` on the resu
 
 The panel opens with the verdict: BLOCKED, WARN, CLEAR TO SHIP or CLEAR TO SHIP (OVERRIDDEN), the score with a bar, the count of failing rules and warnings, and the one reason that matters most. One line under it says what was checked. When every check that ran passed but some were not run, the line says "All checks that ran passed" and how many were not checked. On the panel a count reads "1 issue" or "3 issues", and a setting is named by its label on the policy page. The tools return the engine's own wording.
 
-- **Checks.** One card per rule, worst first. A rule whose source could not be read is drawn apart from a failure and labelled "Could not verify". It names the source, says no override can cover it, and says to ask a Jira admin to check that ShipFence is installed for the site and can read that source. A card lists up to three evidence links, with the rest behind "Show more".
+- **Checks.** One card per rule, worst first. A rule whose source could not be read is drawn apart from a failure and labelled "Could not verify". It names the source, says no override can cover it, and says to ask a Jira admin to run the setup check on the ShipFence policy page, which shows whether ShipFence can read that source. A card lists up to three evidence links, with the rest behind "Show more".
 - **History.** What changed since the state before, and the list of state changes. See [History](#history).
 - **Override.** While an override applies, a strip shows who approved it, the reason, when it ends and how much time is left. The time left is worded again once a minute. That is display only. The gate is evaluated when the panel opens and when someone clicks **Re-run gate**, with one exception: when an override's time runs out while the panel is open, the panel asks for the gate once more, so it does not go on saying the release is covered. It asks once for that override, and the engine decides what the panel shows next.
 - **Record override** opens a form: approver, how long it lasts, and a reason of 10 or more characters. The choices for how long never exceed `maxOverrideHours`. When the button is not offered on a blocked gate, a line says why.
 - **Footer.** When the gate was checked, with the time in UTC, the verdict receipt in a read-only field for copying, since when this state has held, and the short policy fingerprint.
 
 If the gate cannot run, the panel shows BLOCKED with the reason and no checks. No answer is never shown as a pass.
+
+## The release board
+
+Each Jira project has a **Release gates** page. It shows one gate for every unreleased version in the project, and one more for all open work in the project.
+
+- **What it shows.** How many versions are blocked, warn or clear. Then the next version to ship, with the same verdict block the issue panel uses. Then a table, worst verdict first: release, due date, verdict, score, the main reason and the number of failing rules. **View checks** opens a release in the same layout as the issue panel, read-only.
+- **Same verdict as everywhere else.** Each row is the gate a project-level check gives for that release, with no service filter, read as the app. A version is searched by its numeric id, so a version name is never put in a query.
+- **What a row holds.** The verdict, the score, rule messages with counts, issue keys and links to those issues. It holds no issue summary and no Confluence page title or page link. So anyone who may open the board may see every row in full.
+- **Who can open it.** The project comes from the page the viewer is on, never from the browser. The viewer needs Browse Projects on that project, checked as the viewer before anything is read. Without it the page shows a notice and no rows. If Jira does not answer that check in time, the page shows an error and no rows.
+- **How much it reads.** The policy, the incidents and the runbook search are read once and shared by every row. Each version adds one issue search. Those run five at a time, beside one search of the whole project, so a slow project search holds no version up. The rows are then judged and recorded five at a time. At most 15 versions are checked: the first 15 by release date, then name. When a project has more, the page says how many were left out.
+- **When a read fails.** A release whose issues could not be read is shown as blocked with "Could not verify". So is one whose search does not agree with the project-wide search: an issue from another version in it, or an open issue of that version missing from it. A reply that is not in the expected form is a failed read too. A release is never left out and never shown as passing on a failed read. A row whose gate could not run at all is shown as blocked too. If the version list cannot be read, the page shows an error and no rows. Everything the board does shares one limit of 18 seconds: the permission check, the policy read, the searches and the history writes. Anything not read by then is treated as a failed read. If the permission check or the policy read is what ran out of time, the page shows an error and no rows.
+- **No override on a row.** An override is recorded on one issue, in the ShipFence panel on that issue. The detail of a blocked row says where to record one only when an override could cover those failures. When none can, because a source could not be read, a stored policy value is not valid or overrides are off, it gives that reason instead.
+- **When an override ends.** If an override's time runs out while the board is open, the board is read again, once, so the row, the summary and the next release stop saying it is covered.
+- **Receipts.** A row is recorded like any other gate run: the project row as a project run, and a version row as a release run when its exact name is one Jira lists. **View checks** shows the receipt, the fingerprint of the stored gate record, as the issue panel's footer does. A release checked from the board and through the MCP tool is one stream of state changes with one receipt. The board passes on the version names it has just read, so recording asks Jira nothing more. A row that could not be recorded says so, and its verdict is not affected.
+
+A project with no unreleased versions shows an empty state and the gate for all open work in the project.
 
 ## Receipts
 
@@ -117,7 +133,7 @@ An issue has one history. Its release and service come from the issue, so if the
 
 ## Architecture
 
-- `manifest.yml`: the Jira issue panel (`shipfence-panel`), the Jira admin page (`shipfence-admin`), the Rovo agent (`shipfence-agent`), the Rovo MCP server (`shipfence-mcp`) with its three tools, the five function handlers, and the scopes.
+- `manifest.yml`: the Jira issue panel (`shipfence-panel`), the Jira admin page (`shipfence-admin`), the Jira project page (`shipfence-board`), the workflow validator, the Rovo agent (`shipfence-agent`), the Rovo MCP server (`shipfence-mcp`) with its three tools, the seven function handlers, and the scopes.
 - `src/policy/`: pure logic, no Forge imports.
   - `engine.js`: the rules, score, verdict and override check. Engine version 2.
   - `defaults.js`: default policy, limits and the normaliser for stored policy.
@@ -128,19 +144,23 @@ An issue has one history. Its release and service come from the issue, so if the
   - `redact.js`: limits the evidence text a caller receives. Each evidence item has a kind (issue, page or window), and only issue keys are ever checked against a caller's access.
   - `receipt.js`: canonical JSON, the receipt fingerprint, the state, policy and input hashes, the reduced inputs, `diffRuns` and `reproduce`. Uses `node:crypto` and nothing else.
   - `panel.js`: what the gate screens show for a result: labels, card order, counts, times, the countdown and the lines of "what changed".
+  - `board.js`: the release board: which versions it lists, the fields a row returns, and the row order, counts and wording the page shows.
+  - `health.js`: the setup check: turns each probe result into a row with a status, one sentence and one fix.
 - `src/policy/remedy.js`: fixed wording for refusal messages. Pure: no Forge imports.
-- `src/lib/gate.js`: `runGate` and `recordOverride`. The panel resolver and the MCP actions both call these. Both read Jira and Confluence as the app. `runGate` evaluates first, then records the run if its target exists and its state is new.
+- `src/lib/gate.js`: `runGate`, `recordOverride` and `runGatesForReleases`. The panel resolver and the MCP actions call the first two. The board resolver calls the third, which builds each row's engine input the same way `runGate` does. All read Jira and Confluence as the app. Each evaluates first, then records the run if its target exists and its state is new.
 - `src/lib/history.js`: run records and the receipt index in Forge key-value storage, the 50-record limit, pinned records, the size guard on stored inputs and the 3-second budget.
-- `src/lib/sources.js`: Jira and Confluence calls. Each returns `{ ok, items, error }` and does not throw.
-- `src/lib/store.js`: policy, policy change history and overrides in Forge key-value storage.
+- `src/lib/sources.js`: Jira and Confluence calls. Each read the gate uses returns `{ ok, items, error }` and does not throw. It also holds the version list for the board and the setup check's probes.
+- `src/lib/store.js`: policy, policy change history and overrides in Forge key-value storage, and the setup check's storage probe.
 - `src/resolvers/index.js`: the panel resolver: `evaluate`, `history` and `override`. It checks the viewer's access and permissions as the viewing user.
-- `src/resolvers/admin.js`: the admin page resolver. Every call checks the Administer Jira permission as the viewer.
+- `src/resolvers/admin.js`: the admin page resolver, including `healthCheck` for the setup check. Every call checks the Administer Jira permission as the viewer.
+- `src/resolvers/board.js`: the release board resolver, `listGates`. It takes the project from the Forge context and checks Browse Projects as the viewer.
 - `src/mcp/actions.js`: the three MCP action handlers. They run as the app and check the caller's permissions themselves.
 - `src/workflow/validator.js`: the Jira workflow validator. It refuses a transition while the gate is BLOCK.
 - `src/frontend/index.jsx`: the panel (UI Kit, native rendering). It calls the resolver and renders `GateDetail`.
 - `src/frontend/gate-detail.jsx`: `GateDetail`, the body of a gate screen: verdict, notices, override strip, rule cards, history, footer and the override form. It calls nothing itself.
-- `src/frontend/admin.jsx`: the ShipFence policy admin page (UI Kit, native rendering).
-- `test/`: 756 tests covering the engine, inputs, the audit comment, redaction, the presets, the MCP actions and panel resolver against a fake Atlassian site, the policy admin page (`test/admin.test.js`), the workflow validator (`test/validator.test.js`), receipts (`test/receipt.test.js`), gate history (`test/history.test.js`), what the panel shows (`test/panel.test.js`) and the panel rendered offline with stand-ins for the UI Kit components (`test/render.test.js`). `test/fixtures/` holds the results engine version 1 gave, which version 2 must still give. The same situations are run with history working, switched off and failing, and must give the same verdict each time.
+- `src/frontend/admin.jsx`: the ShipFence policy admin page with the setup check (UI Kit, native rendering).
+- `src/frontend/board.jsx`: the release board (UI Kit, native rendering). It reuses the verdict block and `GateDetail`.
+- `test/`: 925 tests covering the engine, inputs, the audit comment, redaction, the presets, the MCP actions and panel resolver against a fake Atlassian site, the policy admin page (`test/admin.test.js`), the workflow validator (`test/validator.test.js`), receipts (`test/receipt.test.js`), gate history (`test/history.test.js`), what the panel shows (`test/panel.test.js`), the panel rendered offline with stand-ins for the UI Kit components (`test/render.test.js`), the release board and its resolver (`test/board.test.js`), the setup check (`test/health.test.js` and `test/health-probe-throws.test.js`), and the board and the admin page's setup check rendered offline (`test/screens.test.js`). `test/fixtures/` holds the results engine version 1 gave, which version 2 must still give. The same situations are run with history working, switched off and failing, and must give the same verdict each time.
 - `scripts/lint-local.mjs`: offline lint and manifest check. `scripts/bundle-check.mjs`: offline build with the Forge CLI's bundler. `scripts/seed_demo.sh`: demo data.
 
 ## Setup
@@ -320,7 +340,7 @@ forge deploy
 
 A Jira administrator edits the policy on the ShipFence policy page. Open Jira settings (the cog), then Apps. ShipFence policy is in the sidebar. The menu wording can differ by Jira version.
 
-The page has three tabs: Policy, Change freezes and Change history.
+The page opens with the setup check (see [Setup check](#setup-check)). Under it are three tabs: Policy, Change freezes and Change history.
 
 On the Policy tab the settings are grouped as Blockers, Incidents, Runbook, Release scope, and Overrides and failures. Use Save policy to save, or Reset to defaults. Reset asks for confirmation first. Save policy never changes the change freeze windows. The app keeps the windows it has stored at that moment and ignores any in the request, so a page that was loaded before another admin added a window cannot delete it. That holds when the stored windows are not valid too. Save policy leaves them exactly as they are, so the gate keeps blocking with `POLICY_INVALID`. The unfinished-work limit is different, because it is a field on the form you are saving: a valid value saved over an invalid one replaces it, the field is marked until then, and the change is recorded.
 
@@ -335,6 +355,30 @@ On the Policy tab the settings are grouped as Blockers, Incidents, Runbook, Rele
 
 The `get-policy-rules` tool returns the policy with every key above, `version: 2` for the engine version, and `policyLastChangedAt`: the time of the latest recorded change, or `null`. `invalidStoredKeys` names stored values that were not valid. `blockingStoredKeys` names the ones among them that block the gate. The policy itself is readable by any caller of that tool, because it explains why a release blocks. The change history is for Jira administrators only.
 
+### Setup check
+
+The setup check is the first section on the ShipFence policy page. It runs when the page opens, and again when you click **Run setup check again**. It answers one question: can the app read what a gate needs? When a gate says "Could not verify", this is where to look.
+
+Each row has a status, one sentence and, when something is wrong, one fix. A row says a failed source blocks gates only where the policy blocks. With "Block when a source cannot be read" turned off it says gates warn.
+
+| Row | What it does | When it is not OK |
+|---|---|---|
+| Jira search | Searches for one open issue, as the app. | Failed: every gate is blocked. |
+| Confluence search | Runs the gate's runbook search with no service, as the app. | Failed: install the app on Confluence. |
+| Rollback runbook | Looks at what that search found. It is the gate's own runbook read, not a copy of it. | Failed when policy requires a runbook and none is found. Check when the freshest page is older than the limit. |
+| Incident issue type | Looks up the issue types named in policy, then runs the incident search for one result. | Check when no such type exists. Failed when incident projects are set and no type is visible, or a read fails. Not checked when the incident check is off. |
+| Permission lookup (MCP and Rovo) | Finds one project you can browse, asked as you. Then asks Jira about your own account on it, as the app, the way the MCP tools ask about a caller. | Failed when the lookup fails or answers without your account. Check when there was no project to test with. |
+| App storage | Writes one test record, reads it back and deletes it. | Failed, naming the step. |
+| Stored policy | Loads the policy as a gate would. | Failed when a stored value blocks every gate. Check when a default is in use for an invalid value. |
+| Policy fingerprint | Shows the short fingerprint of the policy in effect. | Check when it cannot be computed. |
+| External MCP access | Nothing. The app cannot detect this setting. | Always "Not checked". It points to "Enable the MCP tools for external clients". |
+
+- **Admins only.** The check is a resolver call like the others on this page. It checks Administer Jira as the viewer, on the server, before any probe runs.
+- **Your account comes from Forge.** The permission lookup is asked about the account in the Forge context. Nothing in the request can name another account.
+- **Status codes only.** A failed probe reports the HTTP status, or "request failed". It never returns a response body, an issue, a page title, a project name or an account id.
+- **The test record is removed.** The storage probe deletes its record whichever step failed. If the delete itself fails, the row says so.
+- **Permission lookup failed.** If the row says the lookup answered but did not find your account, MCP and Rovo calls will be refused for most people on this site. That is a limit in how the app asks Jira, not something in your setup. The Jira panel, the release board and the workflow validator do not use the lookup.
+
 ## Security notes
 
 - **One verdict for everyone.** The gate always reads Jira and Confluence as the app (`api.asApp()`), from the panel and from MCP. The verdict does not depend on what one person can see, so a hidden issue cannot turn a BLOCK into a PASS. It also does not depend on a per-user grant for remote MCP clients.
@@ -345,13 +389,15 @@ The `get-policy-rules` tool returns the policy with every key above, `version: 2
 - **Overrides are scoped, audited and time-boxed.** Each override applies to one issue key, covers only the failures listed in it, and lasts 1 to `maxOverrideHours` hours. The audit comment is posted before the override is saved. If the comment fails, nothing is saved. If saving fails, the gate stays closed. Expired records stay in storage as the audit trail.
 - **The approver is free text.** The code does not check that the named approver is the caller. The audit comment therefore also mentions the Jira user who recorded it. The stored record carries that account ID as `recordedBy`. A verdict returns `override.recordedBy` and `override.reason` only to a caller whose access to the gated issue was confirmed.
 - **Input allow-listing.** Project keys, issue keys, service names and release tags are checked against patterns before they reach JQL or CQL. Values are also quoted. Issue types go into JQL by numeric ID. The panel takes its issue key from the Forge context, not from the browser.
+- **The release board is checked per project and returns keys only.** The project is taken from the Forge context of the page, not from the browser. The viewer must hold Browse Projects on it, checked as the viewer before anything is read as the app. Rows carry verdicts, scores, rule messages, issue keys and links to those issues. They carry no issue summary, no page title and no page link, so no per-issue check is needed. A version is searched by numeric id.
+- **The setup check is for Jira admins and reports status codes only.** It checks Administer Jira as the viewer on every call. It tests the permission lookup with the admin's own account, taken from the Forge context. A failed probe returns the HTTP status and nothing from the response.
 - **Gate history holds no text a person wrote.** Run records keep keys, ids, statuses, reason codes, times and the policy. They hold no issue summary, page title, account id, approver name or override reason. The panel returns history only to a viewer who can see the issue. A history failure never changes a verdict.
 - **No payloads in logs.** The app logs error names and HTTP status codes only. Response bodies are not logged or returned.
 - **Scopes and why.**
-  - `read:jira-work`, `write:jira-work`: search issues, read fields and issue types, check the viewer's access and permission (including the Administer Jira check on the admin page), and post the override audit comment.
+  - `read:jira-work`, `write:jira-work`: search issues, read fields and issue types, read a project's versions for the release board, find one project the admin can browse for the setup check, check the viewer's access and permission (including the Administer Jira check on the admin page and the Browse Projects check on the release board), and post the override audit comment.
   - `read:confluence-content.summary`, `search:confluence`: CQL search for runbook pages. The code reads page ids, titles and dates.
-  - `read:jira-user`: the caller permission checks on the MCP path (Browse Projects, Administer Projects).
-  - `storage:app`: policy, policy change history, override records, gate run records and the receipt index.
+  - `read:jira-user`: the caller permission checks on the MCP path (Browse Projects, Administer Projects), and the setup check's test of that lookup.
+  - `storage:app`: policy, policy change history, override records, gate run records and the receipt index. The setup check writes and deletes one test record.
 
 ## Known limits
 
@@ -370,7 +416,15 @@ The `get-policy-rules` tool returns the policy with every key above, `version: 2
 - Run records have no expiry. An issue or project that is never gated again keeps its records, up to the newest 50 and any that an override comment cites.
 - History lists states in the order they were written. Two evaluations that each record a different change at the same moment can be listed in either order. The verdict is not affected.
 - If storage is slow, a run comes back without a receipt after 3 seconds. A write that was already under way can still land afterwards. The record is then in storage, and the next run with the same state returns its receipt.
-- A release gate asks Jira for the project's fix versions once more than a project gate does, to decide whether the run is recorded.
+- A release gate asks Jira for the project's fix versions once more than a project gate does, to decide whether the run is recorded. The release board does not: it has just read them.
+- The release board checks at most 15 unreleased versions per project: the first 15 by release date, then name. The page says when there are more. Release or archive old versions to bring the rest onto the board.
+- A release row on the board cannot be overridden. An override is recorded on one issue, in the ShipFence panel.
+- The board has no cooldown. Each time someone opens it or clicks Re-run all gates it makes up to 16 issue searches as the app. Those count against the app's rate limit, which the workflow validator shares, and the validator refuses a transition when its own read fails. Many board loads at once could therefore refuse transitions for a while.
+- A board row has a receipt but no history tab. A row whose version name is not exactly a name Jira lists, or that could not be recorded inside the board's time budget, has no receipt and says so.
+- The board shows the release date Jira holds and Jira's own "overdue" flag. Dates are not converted.
+- The release board and the setup check have not run on a live site yet. Three things are not confirmed there: that Jira passes the project key to the board's resolver, that searching by a version's numeric id returns that version's issues, and that the links to a version and to the Releases page open the right pages. If the project key is missing the board shows an error. It never guesses a project. A version's search is checked against the project-wide search, so a wrong or short answer blocks the row instead of clearing it. That check is skipped when the project-wide search itself fails, which it does for a project with more than 1,000 open issues. A version's row then rests on Jira reading `fixVersion = <id>` as a version id and not as a version name. If Jira did not, and returned nothing, the row would show as clear.
+- If Jira's search ever returns an issue without its key or the fields that were asked for, that read counts as failed, and every gate on every surface says "Could not verify" until it stops. This follows Jira's documented reply and has not been seen on a live site.
+- The setup check cannot detect whether external MCP access is switched on. That row always says "Not checked".
 - The workflow validator has not run on a live site yet. Whether Jira refuses the transition and shows the message as described, and what Jira does if the validator function cannot be reached or times out at the platform level, are not documented. Treat enforcement as best effort until confirmed.
 - On a transition shared by ordinary work, two or more open blockers hold each other back under the default policy (see "Enforce in a Jira workflow").
 
@@ -387,6 +441,8 @@ Installation link: <paste link here>
 
 Without the Confluence install, every release shows BLOCKED, because the runbook rule cannot read Confluence.
 
+**Check the install.** Open Jira settings (the cog), then Apps, then **ShipFence policy**. The **Setup check** at the top runs by itself. "Confluence search: Failed" means the Confluence install is missing. "Rollback runbook: Failed" and "Incident issue type: Check" are expected on a new site, and steps 2 and 3 below clear them. Every other row that checked something should say OK.
+
 **Test it in five minutes, no script needed.**
 
 1. Open an issue in a Jira software project. Pick one with no fix version, no component and no `service:` label, so the gate checks every open issue in the project and accepts any runbook page. Open the **ShipFence release gate** panel from the issue's Apps menu. Jira's wording can differ. The panel evaluates when it opens. On a clean site it shows BLOCKED. The runbook rule says "No rollback runbook found in Confluence." One line under the verdict says what was checked.
@@ -396,6 +452,8 @@ Without the Confluence install, every release shows BLOCKED, because the runbook
 5. Override it. The **Record override** button appears only while the gate is BLOCKED and you hold the Edit Issues permission on the issue. Click it. In the form, enter an approver name, choose how long the override lasts (up to 72 hours by default), and give a reason of 10 or more characters. Click **Record override**. The panel becomes CLEAR TO SHIP (OVERRIDDEN) and shows the time left. The raw verdict stays BLOCK. An audit comment is posted on the issue. It lists exactly what the override covers and cites the receipt of the blocked run.
 6. Show that the override is scoped. Add the label `security-critical` to a third open issue, then click **Re-run gate** on the first issue. It shows BLOCKED again, because an override never covers a new failure.
 7. Clear it. Move the labelled issues to Done, or remove the label. Click **Re-run gate**.
+
+**Optional: the release board.** In the project, open **Release gates**. Jira lists it with the project's other pages, and the wording can differ. With no versions it shows an empty state and the gate for all open work in the project. Create two versions in Releases. Add the label `security-critical` to an open issue and set its fix version to the first version. Click **Re-run all gates**. The first version shows BLOCKED. The second does not. **View checks** shows the same checks as the issue panel, with issue keys in place of summaries.
 
 **Optional: Rovo chat.** Open Rovo chat and choose the ShipFence agent. Ask "Is this release clear to ship?" and give the issue key. It reports the same verdict. It cannot record an override.
 

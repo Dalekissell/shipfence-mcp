@@ -5,6 +5,11 @@ const PROJECT_KEY = /^[A-Z][A-Z0-9_]{1,9}$/;
 export const ISSUE_KEY = /^([A-Z][A-Z0-9_]{1,9})-[1-9][0-9]{0,8}$/;
 const SERVICE = /^[A-Za-z0-9][A-Za-z0-9 ._-]{0,63}$/;
 const RELEASE_TAG = /^[A-Za-z0-9][A-Za-z0-9 ._+\-/]{0,63}$/;
+const VERSION_ID = /^[1-9][0-9]{0,17}$/;
+
+export const isProjectKey = (v) => typeof v === 'string' && PROJECT_KEY.test(v);
+/** A Jira version id as it may go into a query: digits only, as text or as a whole number. */
+export const isVersionId = (v) => (typeof v === 'string' || Number.isSafeInteger(v)) && VERSION_ID.test(String(v));
 
 export class InputError extends Error {
   constructor(message) {
@@ -62,10 +67,18 @@ export function quote(value) {
   return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-/** Open issues in scope. Blocker filtering happens in the engine, from policy. */
-export function blockerJql({ projectKey, issueKey, releaseTag }) {
+/**
+ * Open issues in scope. Blocker filtering happens in the engine, from policy.
+ *
+ * `versionId` narrows by a fix version's numeric id, as the release board does. It is used
+ * instead of `releaseTag`, so a version name never has to be put in the query.
+ */
+export function blockerJql({ projectKey, issueKey, releaseTag, versionId }) {
   let scope = `project = ${quote(projectKey)}`;
-  if (releaseTag) scope += ` AND fixVersion = ${quote(releaseTag)}`;
+  if (versionId !== undefined && versionId !== null) {
+    if (!isVersionId(versionId)) throw new InputError('versionId is not a numeric Jira version id.');
+    scope += ` AND fixVersion = ${String(versionId)}`;
+  } else if (releaseTag) scope += ` AND fixVersion = ${quote(releaseTag)}`;
   // Issues linked to the gated issue count whatever their project or fix version.
   if (issueKey) scope = `((${scope}) OR issue in linkedIssues(${quote(issueKey)}))`;
   return `${scope} AND statusCategory != Done ORDER BY priority DESC, key ASC`;
@@ -80,6 +93,9 @@ export function incidentJql({ incidentProjectKeys = [], issueTypeIds = [] } = {}
   if (keys.length) parts.unshift(`project in (${keys.map(quote).join(', ')})`);
   return `${parts.join(' AND ')} ORDER BY priority DESC, key ASC`;
 }
+
+/** The setup check's Jira search: any open issue, one result asked for. It has a restriction, as Jira's search requires. */
+export const PROBE_JQL = 'statusCategory != Done ORDER BY key ASC';
 
 export function runbookCql({ serviceName }) {
   const kind = '(label = "runbook" OR label = "rollback" OR title ~ "runbook" OR title ~ "rollback")';

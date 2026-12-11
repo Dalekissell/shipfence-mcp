@@ -7,11 +7,12 @@
 import { randomUUID } from 'node:crypto';
 import { evaluateGate, buildOverride, coverageFor, overrideRefusal, releaseName } from '../policy/engine.js';
 import { normalizePolicy } from '../policy/defaults.js';
-import { parseGateInput, gateTarget } from '../policy/inputs.js';
+import { parseGateInput, gateTarget, isProjectKey, InputError } from '../policy/inputs.js';
+import { CONCURRENCY } from '../policy/board.js';
 import { overrideAuditAdf } from '../policy/audit.js';
 import { loadPolicyLayers, loadOverrides, saveOverride } from './store.js';
-import { recordRun, pinRun, safePolicyHash } from './history.js';
-import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks, fetchVersionNames, postIssueComment } from './sources.js';
+import { recordRun, pinRun, safePolicyHash, NOT_RECORDED, RECORD_BUDGET_MS } from './history.js';
+import { issueContext, jiraBaseUrl, fetchBlockers, fetchIncidents, fetchRunbooks, fetchVersionNames, fetchVersions, postIssueComment } from './sources.js';
 
 // Said on a run that gets no receipt by design. Plain, so an agent can repeat it.
 export const NO_RECEIPT_FOR_SCOPE =
@@ -127,8 +128,11 @@ async function historyPlan(scope, { reader, projectVersions = null }) {
  *
  * `record: false` skips history: no read, no write and no receipt. `unrecordedNote` is then
  * added as a HISTORY warning when given, so the caller is told why there is no receipt.
+ *
+ * `recordBudgetMs` shortens the time recording may take, for a caller with a budget of its
+ * own (the release board). Left out, history's own limit applies.
  */
-export async function evaluateAndRecord(engineInput, { scope, via, record = true, notes = [], unrecordedNote = null }) {
+export async function evaluateAndRecord(engineInput, { scope, via, record = true, notes = [], unrecordedNote = null, recordBudgetMs = null }) {
   const result = evaluateGate(engineInput);
   result.warnings.push(...notes);
   if (!record) {
@@ -136,7 +140,7 @@ export async function evaluateAndRecord(engineInput, { scope, via, record = true
     return { ...result, scope, receipt: null, stateSince: null, policyHash: safePolicyHash(result.policy) };
   }
 
-  const history = await recordRun({ result, scope, input: engineInput, via });
+  const history = await recordRun({ result, scope, input: engineInput, via, ...(recordBudgetMs === null ? {} : { budgetMs: recordBudgetMs }) });
   if (history.warning) result.warnings.push({ rule: 'HISTORY', message: history.warning });
   return { ...result, scope, receipt: history.receipt, stateSince: history.stateSince, policyHash: history.policyHash };
 }
@@ -160,7 +164,28 @@ export async function evaluateAndRecord(engineInput, { scope, via, record = true
 export async function runGate(rawInput, { reader, now = new Date(), excludeIssueKey = null, via = null, projectVersions = null }) {
   const { scope, notes, release } = await resolveScope(rawInput, reader);
   const target = gateTarget(scope);
+  const { storedPolicy, policy, notes: policyNotes } = await loadPolicyForRun();
+  notes.push(...policyNotes);
+
+  const baseUrl = await jiraBaseUrl(reader);
+  const [blockers, incidents, runbooks, overrides, plan] = await Promise.all([
+    fetchBlockers(reader, scope, baseUrl),
+    readIncidents(reader, policy, baseUrl),
+    fetchRunbooks(reader, scope),
+    loadOverrides(target, now),
+    // A validator run is never recorded, so nothing is asked of Jira for it here.
+    excludeIssueKey ? { record: false, note: null } : historyPlan(scope, { reader, projectVersions }),
+  ]);
+
+  const engineInput = engineInputFor({ target, scope, release, storedPolicy, now, blockers, incidents, runbooks, overrides, excludeIssueKey });
+  return evaluateAndRecord(engineInput, { scope, via, record: !excludeIssueKey && plan.record, notes, unrecordedNote: plan.note });
+}
+
+// The policy as configured, the policy the engine will use, and a note for each layer that
+// could not be read. One storage read.
+async function loadPolicyForRun() {
   const { raw: storedPolicy, variableUnreadable, storageUnreadable } = await loadPolicyLayers();
+  const notes = [];
   const blockUntil = 'Change freezes and the unfinished-work limit block';
   if (variableUnreadable) {
     notes.push({
@@ -174,20 +199,16 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
       message: `The stored policy could not be read: the storage record is damaged. Nothing in it is applied. ${blockUntil} until a Jira admin repairs it on the ShipFence policy page.`,
     });
   }
-  const { policy } = normalizePolicy(storedPolicy);
+  return { storedPolicy, policy: normalizePolicy(storedPolicy).policy, notes };
+}
 
-  const baseUrl = await jiraBaseUrl(reader);
-  const [blockers, incidents, runbooks, overrides, plan] = await Promise.all([
-    fetchBlockers(reader, scope, baseUrl),
-    policy.checkIncidents ? fetchIncidents(reader, policy, baseUrl) : { ok: true, items: [] },
-    fetchRunbooks(reader, scope),
-    loadOverrides(target, now),
-    // A validator run is never recorded, so nothing is asked of Jira for it here.
-    excludeIssueKey ? { record: false, note: null } : historyPlan(scope, { reader, projectVersions }),
-  ]);
+const readIncidents = (reader, policy, baseUrl) => (policy.checkIncidents ? fetchIncidents(reader, policy, baseUrl) : { ok: true, items: [] });
 
+// What the engine is given, from what was read. Every gate is built here, whichever surface
+// asked, so two surfaces that read the same data cannot give the engine different inputs.
+function engineInputFor({ target, scope, release, storedPolicy, now, blockers, incidents, runbooks, overrides, excludeIssueKey = null }) {
   const notSelf = (items) => (excludeIssueKey ? items.filter((i) => i.key !== excludeIssueKey) : items);
-  const engineInput = {
+  return {
     target,
     serviceName: scope.serviceName,
     releaseTag: release.name,
@@ -205,7 +226,231 @@ export async function runGate(rawInput, { reader, now = new Date(), excludeIssue
       release: release.unreadable ? { ok: false, error: 'the fix version name has no usable characters' } : { ok: true },
     },
   };
-  return evaluateAndRecord(engineInput, { scope, via, record: !excludeIssueKey && plan.record, notes, unrecordedNote: plan.note });
+}
+
+// Does the issue list this fix version? Names are cleaned and compared as the engine does.
+const carriesVersion = (issue, name) => (issue.fixVersions || []).some((v) => releaseName(v).toLowerCase() === name.toLowerCase());
+
+export class VersionsUnavailableError extends Error {
+  constructor() {
+    super("ShipFence could not read this project's versions. Try again. If it keeps failing, ask a Jira admin to run the setup check on the ShipFence policy page.");
+    this.code = 'VERSIONS_UNAVAILABLE';
+  }
+}
+
+/** The board could not get as far as a single row inside its time budget. Nothing is shown. */
+export class BoardTimeoutError extends Error {
+  constructor() {
+    super('ShipFence could not load the release gates in time. Try again.');
+    this.code = 'BOARD_TIMEOUT';
+  }
+}
+
+/**
+ * Longest the board spends on everything it does: the viewer's permission check, the policy
+ * read, reading Jira and Confluence, and writing history. What has not answered by then is
+ * reported as not read, and what has not been recorded is not recorded. It has to stay well
+ * under Forge's 25-second limit for a resolver.
+ */
+export const BOARD_BUDGET_MS = 18000;
+const NOT_IN_TIME = 'the check did not finish in time';
+const TIMED_OUT = Symbol('timed out');
+
+// A time budget for a set of reads. `within(start, fallback)` gives the read's own answer, or
+// `fallback` if the budget runs out first. Once it has run out for one read it has run out
+// for all: nothing more is started, so the total time is bounded whatever is still queued.
+// `within.left()` is the time still unspent, in milliseconds, never below zero.
+function timeBudget(ms) {
+  const deadline = Date.now() + ms;
+  let spent = false;
+  function within(start, fallback) {
+    const left = deadline - Date.now();
+    if (spent || left <= 0) {
+      spent = true;
+      return Promise.resolve(fallback);
+    }
+    let timer;
+    const late = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        spent = true;
+        resolve(fallback);
+      }, left);
+    });
+    return Promise.race([start(), late]).finally(() => clearTimeout(timer));
+  }
+  within.left = () => (spent ? 0 : Math.max(0, deadline - Date.now()));
+  return within;
+}
+
+/**
+ * Is this the read of one version that was asked for? `found` is the answer to a search by
+ * the version's numeric id. It is accepted only when it agrees with everything else the
+ * board knows, because a wrong answer here would show a release as clear:
+ *
+ *  - every issue in it carries that version, so Jira did not read the id as something else;
+ *  - it holds every open issue of that version that the project-wide search found, so it is
+ *    not wrongly short or empty. This is skipped when the project search itself failed.
+ *
+ * Anything else is returned as a failed read, which blocks under the default policy.
+ */
+function checkedVersionRead(found, name, projectFound) {
+  if (!found.ok) return found;
+  const failed = (error) => ({ ok: false, items: [], error });
+  if (found.items.some((i) => !carriesVersion(i, name))) return failed('the search returned issues from another version');
+  if (projectFound.ok) {
+    const keys = new Set(found.items.map((i) => i.key));
+    if (projectFound.items.some((i) => carriesVersion(i, name) && !keys.has(i.key))) return failed('the search by version did not return issues the project search found');
+  }
+  return found;
+}
+
+/**
+ * The release board: one gate per unreleased version of a project, and one for all open
+ * work in the project.
+ *
+ * `canBrowse(projectKey)` is required: each entry point must prove the viewer may see the
+ * project. It is asked first, before anything is read as the app. Anything but a plain true
+ * is a refusal. If it has not answered when the budget runs out, the board is not shown.
+ *
+ * The same engine, policy and inputs as `runGate` for a project-level gate with no service,
+ * read as the app, so a row says what any other surface says about that release. What is
+ * different is how much is read:
+ *
+ *  - Policy, the Jira base URL, the version list, the incidents and the runbook search are
+ *    read once and shared by every row. None of them depends on the version.
+ *  - Each row adds one blocker search. A version's search is by the version's numeric id, so
+ *    a version name is never put in a query. The engine still counts unfinished work against
+ *    the version's name, compared in code.
+ *  - At most 15 versions are gated (policy/board.js). Their searches run five at a time,
+ *    beside the one project-wide search, so a slow project search holds no version up. Then
+ *    the rows are judged and recorded five at a time.
+ *  - Everything runs inside `budgetMs`: the permission check, the policy read, every search
+ *    and every history write. A source or a search that has not answered by then is reported
+ *    as not read. A row's history write gets what is left of the budget, and never more than
+ *    history's own limit, so the writes of 16 rows cannot add up past it. A run that is not
+ *    recorded in time has no receipt and says so. If the permission check or the policy read
+ *    is what ran out of time, this throws `BoardTimeoutError`: no row is shown at all.
+ *
+ * Every version that was listed gets a row. Each version's own answer is checked against the
+ * project-wide search once both are in (checkedVersionRead). A search that fails, does not
+ * finish or does not pass that check gives the engine an unreadable Jira source, which
+ * blocks under the default policy. So does a version with no numeric id or no readable name:
+ * it is not searched. A row whose gate throws comes back with `gate: null`: the board shows
+ * it as blocked. A row is never left out and never passes on a failed read.
+ *
+ * If the version list itself cannot be read, this throws `VersionsUnavailableError` before
+ * any row is run: the board cannot say which releases exist.
+ *
+ * Which rows are recorded is decided by `historyPlan`, as for every other run. The board
+ * passes it the version names it has just read from Jira, so no row asks Jira again. The
+ * project row is a project run with no service. A version row is a release run and is
+ * recorded when its exact name is in that list. A row is not recorded when its version has
+ * no readable name, or when two rows would share one target: one stream of state changes
+ * per real version, never two rows writing into the same one.
+ */
+export async function runGatesForReleases(projectKeyInput, { reader, canBrowse, now = new Date(), via = 'board', budgetMs = BOARD_BUDGET_MS }) {
+  if (!isProjectKey(projectKeyInput)) throw new InputError('projectKey is not a valid Jira project key.');
+  const projectKey = projectKeyInput;
+  const within = timeBudget(budgetMs);
+  const notRead = { ok: false, items: [], error: NOT_IN_TIME };
+
+  // A check that fails is a no. A check that has not answered in time is not an answer.
+  const allowed = typeof canBrowse === 'function' ? await within(() => Promise.resolve().then(() => canBrowse(projectKey)).catch(() => false), TIMED_OUT) : false;
+  if (allowed === TIMED_OUT) throw new BoardTimeoutError();
+  if (allowed !== true) throw new ForbiddenError(`You need Browse projects permission in ${projectKey} to see its release gates.`);
+
+  // Without the policy there is nothing to judge by, and a default policy could be a looser one.
+  const loaded = await within(() => loadPolicyForRun(), TIMED_OUT);
+  if (loaded === TIMED_OUT) throw new BoardTimeoutError();
+  const { storedPolicy, policy, notes: policyNotes } = loaded;
+
+  const baseUrl = await within(() => jiraBaseUrl(reader), '');
+  const [listed, incidents, runbooks] = await Promise.all([
+    within(() => fetchVersions(reader, projectKey, baseUrl), { ok: false }),
+    within(() => readIncidents(reader, policy, baseUrl), notRead),
+    within(() => fetchRunbooks(reader, { serviceName: null }), notRead),
+  ]);
+  if (!listed.ok) throw new VersionsUnavailableError();
+
+  // What each row gates: its scope, its target and the name the release rule counts against.
+  const describe = (version) => {
+    const base = { projectKey, issueKey: null, releaseTag: null, serviceName: null };
+    if (!version) return { scope: base, release: { name: null, unreadable: false }, target: gateTarget(base) };
+    // The name is only compared in code and shown. Where the gate's own input rules accept
+    // it, the scope and the target are the ones a project-level gate for that release has.
+    const name = version.name || null;
+    let scope = { ...base, releaseTag: name };
+    try {
+      scope = parseGateInput({ projectKey, releaseTag: version.name });
+    } catch {
+      // A name the gate would not put in a query. It is never put in one here either.
+    }
+    // A version always has a release target, also when its name could not be read.
+    return { scope, release: { name, unreadable: name === null }, target: scope.releaseTag ? gateTarget(scope) : `release:${projectKey}:` };
+  };
+  const jobs = [
+    ...listed.versions.map((version, i) => ({ key: version.id ? `version:${version.id}` : `version:unnumbered-${i}`, kind: 'version', version })),
+    { key: 'project', kind: 'project', version: null },
+  ].map((job) => ({ ...job, ...describe(job.version) }));
+  const rowsWithTarget = (target) => jobs.filter((job) => job.target === target).length;
+  const inSteps = async (list, run) => {
+    const done = [];
+    for (let i = 0; i < list.length; i += CONCURRENCY) done.push(...(await Promise.all(list.slice(i, i + CONCURRENCY).map(run))));
+    return done;
+  };
+
+  // The project-wide search is started now and not waited for: the version searches run
+  // beside it, so a project search that pages for a long time holds none of them up.
+  const projectRead = within(() => fetchBlockers(reader, { projectKey }, baseUrl), notRead).catch(() => ({ ok: false, items: [], error: 'request failed' }));
+  const searchVersion = async ({ version, release }) => {
+    if (version.id === null) return { ok: false, items: [], error: 'the version has no numeric id' };
+    if (release.name === null) return { ok: false, items: [], error: 'the version has no readable name' };
+    try {
+      return await within(() => fetchBlockers(reader, { projectKey, versionId: version.id }, baseUrl), notRead);
+    } catch {
+      return { ok: false, items: [], error: 'request failed' };
+    }
+  };
+  const versionJobs = jobs.filter((job) => job.version);
+  const versionReads = new Map((await inSteps(versionJobs, async (job) => [job.key, await searchVersion(job)])).map(([key, found]) => [key, found]));
+  const projectFound = await projectRead;
+
+  const runRow = async ({ key, kind, version, scope, release, target }) => {
+    try {
+      // A version's answer is judged only now, with the project-wide answer beside it.
+      const blockers = version ? checkedVersionRead(versionReads.get(key), release.name, projectFound) : projectFound;
+      // Overrides are read inside the budget too. With none read the row is judged without one,
+      // which can only be stricter. (An override is recorded on an issue, never on these targets.)
+      const overrides = await within(() => loadOverrides(target, now), []);
+      const engineInput = engineInputFor({ target, scope, release, storedPolicy, now, blockers, incidents, runbooks, overrides });
+      const plan =
+        version && (release.name === null || rowsWithTarget(target) > 1) ? { record: false, note: NO_RECEIPT_FOR_SCOPE } : await historyPlan(scope, { reader, projectVersions: listed.names });
+      // Recording gets what is left of the board's budget. With none left the run is not recorded.
+      const left = within.left();
+      const gate = await evaluateAndRecord(engineInput, {
+        scope,
+        via,
+        record: plan.record && left > 0,
+        notes: [...policyNotes],
+        unrecordedNote: plan.record ? NOT_RECORDED : plan.note,
+        recordBudgetMs: Math.min(RECORD_BUDGET_MS, left),
+      });
+      return { key, kind, version, gate };
+    } catch (e) {
+      // No answer for this row is not a pass, and the row is not dropped.
+      console.error('release board row failed', e?.name);
+      return { key, kind, version, gate: null };
+    }
+  };
+
+  const rows = await inSteps(jobs, runRow);
+  return {
+    projectKey,
+    checkedAt: new Date(now).toISOString(),
+    releasesUrl: baseUrl ? `${baseUrl}/projects/${projectKey}?selectedItem=com.atlassian.jira.jira-projects-plugin:release-page` : null,
+    versions: { shown: listed.versions.length, total: listed.total, truncated: listed.truncated },
+    rows,
+  };
 }
 
 /**
