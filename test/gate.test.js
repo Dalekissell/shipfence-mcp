@@ -682,11 +682,18 @@ describe('Jira panel resolver', () => {
 });
 
 describe('workflow validator against the site', () => {
-  const transition = (key = 'SHIP-1') => validateTransition({ issue: { id: '1', key }, user: { accountId: 'acc-nobody' }, transition: { to: { id: '3' } } });
+  const transition = (key = 'SHIP-1') => validateTransition({ issue: { id: '1', key }, user: { accountId: 'acc-nobody' }, configuration: { verdict: 'PASS' }, modifiedFields: { labels: null }, transition: { to: { id: '3' } } });
+  const issueReads = () => calls.filter((c) => c.path.startsWith('/rest/api/3/issue/') && !c.path.endsWith('/comment') && !c.path.includes('bulkfetch'));
+  const readOnlyAsAppFor = (key) => {
+    assert.ok(calls.length > 0 && calls.every((c) => c.as === 'app'), 'every call is made as the app');
+    assert.ok(issueReads().length > 0 && issueReads().every((c) => c.path.split('/')[5].split('?')[0] === key), `only ${key} is read as the gated issue`);
+    assert.ok(calls.every((c) => !JSON.stringify(c).includes('acc-nobody')), 'the transitioning account is never sent anywhere');
+    assert.deepEqual(site.comments, []);
+  };
 
   test('a clean release transitions; the gate is read as the app whoever transitions', async () => {
     assert.deepEqual(await transition(), { result: true });
-    assert.ok(calls.length > 0 && calls.every((c) => c.as === 'app'));
+    readOnlyAsAppFor('SHIP-1');
   });
 
   test('an open blocker refuses the transition, naming the key and never the summary', async () => {
@@ -696,6 +703,44 @@ describe('workflow validator against the site', () => {
     assert.match(r.errorMessage, /ShipFence: BLOCKED \(score 60\/100\)/);
     assert.match(r.errorMessage, /SHIP-7/);
     assert.doesNotMatch(r.errorMessage, /SQL injection|refund/);
+    readOnlyAsAppFor('SHIP-1');
+  });
+
+  test('an issue never blocks its own transition, so an open blocker can be closed', async () => {
+    site.gated['SHIP-7'] = { labels: ['security-critical', 'service:payments'], components: [], fixVersions: [{ name: 'v2.4.0' }] };
+    site.issues = [SECURITY_BUG];
+    assert.deepEqual(await transition('SHIP-7'), { result: true });
+    // Every other issue in the release is still held back by it.
+    assert.equal((await transition('SHIP-1')).result, false);
+  });
+
+  test('the panel and the MCP tool still count the issue itself: only the validator leaves it out', async () => {
+    site.gated['SHIP-7'] = { labels: ['security-critical'], components: [], fixVersions: [{ name: 'v2.4.0' }] };
+    site.issues = [SECURITY_BUG];
+    const viaMcp = await evaluateReleaseGate({ issueKey: 'SHIP-7' }, DEV);
+    assert.equal(viaMcp.verdict, 'BLOCK');
+    assert.deepEqual(viaMcp.failedRules.map((f) => f.rule), ['NO_OPEN_BLOCKERS']);
+  });
+
+  test('a second open blocker still refuses: each open blocker holds the other back (documented limit)', async () => {
+    site.gated['SHIP-7'] = { labels: ['security-critical'], components: [], fixVersions: [{ name: 'v2.4.0' }] };
+    site.issues = [SECURITY_BUG, issue('SHIP-9', { labels: ['security-critical'] })];
+    const r = await transition('SHIP-7');
+    assert.equal(r.result, false);
+    assert.match(r.errorMessage, /1 open blocker issue\(s\)/);
+    assert.match(r.errorMessage, /SHIP-9/);
+    assert.doesNotMatch(r.errorMessage, /SHIP-7/);
+  });
+
+  test('an incident never blocks its own transition, and another active incident still does', async () => {
+    site.gated['OPS-3'] = { labels: [], components: [], fixVersions: [] };
+    site.incidents = [issue('OPS-3', { priority: { name: 'Highest' } })];
+    assert.deepEqual(await transition('OPS-3'), { result: true });
+    site.incidents = [issue('OPS-3', { priority: { name: 'Highest' } }), issue('OPS-4', { priority: { name: 'Highest' } })];
+    const r = await transition('OPS-3');
+    assert.equal(r.result, false);
+    assert.match(r.errorMessage, /OPS-4/);
+    assert.doesNotMatch(r.errorMessage, /OPS-3/);
   });
 
   test('a source that cannot be read refuses the transition', async () => {
@@ -715,7 +760,10 @@ describe('workflow validator against the site', () => {
     assert.equal((await transition()).result, false);
     const saved = await invokePanel('override', { approver: 'Dana Lee', reason: 'Hotfix approved by the release board', expiresHours: 4 });
     assert.equal(saved.ok, true, JSON.stringify(saved));
+    calls.length = 0;
+    site.comments.length = 0;
     assert.deepEqual(await transition(), { result: true });
+    readOnlyAsAppFor('SHIP-1');
     site.issues = [SECURITY_BUG, issue('SHIP-9', { labels: ['security-critical'] })];
     const again = await transition();
     assert.equal(again.result, false);
@@ -728,9 +776,10 @@ describe('workflow validator against the site', () => {
     assert.match(r.errorMessage, /could not run the release gate/);
   });
 
-  test('a platform failure refuses the transition instead of throwing', async () => {
-    site.explode = 'network down';
+  test('a platform failure refuses the transition with the general message and none of the error text', async () => {
+    site.explode = 'network down: SECRET-HOST-DETAIL';
     const r = await transition();
     assert.equal(r.result, false);
+    assert.equal(r.errorMessage, 'ShipFence could not run the release gate, so the transition is refused. Try again, or ask a Jira admin to check the app.');
   });
 });

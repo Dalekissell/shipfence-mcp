@@ -4,17 +4,20 @@
 // issue panel is the documented way past a block. The gate is read as the app, exactly as
 // the panel and the MCP tools read it, so the answer does not depend on who is transitioning.
 //
+// The issue being moved is left out of its own gate: an issue never blocks its own
+// transition, so an open blocker can still be closed. Every other open item still counts.
+//
 // Fail closed: a missing issue key, a gate error or a slow gate all refuse the transition.
 // The handler never throws. Nothing in the argument other than the issue key is used:
 // `user`, `configuration` and `modifiedFields` are caller-side input.
 
 import api from '@forge/api';
 import { runGate } from '../lib/gate.js';
+import { ISSUE_KEY } from '../policy/inputs.js';
 import { blockedTransitionMessage, refusedTransitionMessage } from '../policy/remedy.js';
 
 export const GATE_BUDGET_MS = 15000;
 
-const ISSUE_KEY = /^[A-Z][A-Z0-9_]{1,9}-[1-9][0-9]{0,8}$/;
 const refuse = (reason) => ({ result: false, errorMessage: refusedTransitionMessage(reason) });
 
 class BudgetExceeded extends Error {}
@@ -27,7 +30,7 @@ function withBudget(promise, ms) {
   return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
-const defaultRun = (issueKey) => runGate({ issueKey }, { reader: api.asApp() });
+const defaultRun = (issueKey) => runGate({ issueKey }, { reader: api.asApp(), excludeIssueKey: issueKey });
 
 export function makeValidator({ run = defaultRun, budgetMs = GATE_BUDGET_MS } = {}) {
   return async function validate(args) {

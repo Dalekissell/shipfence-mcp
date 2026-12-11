@@ -10,24 +10,43 @@ const RULE_NAMES = {
   RUNBOOK_FRESHNESS: 'Rollback runbook fresh',
 };
 
-const NEXT_STEP = 'Open the ShipFence release gate panel on this issue for the evidence.';
-const MAX_KEYS = 5;
+const NEXT_STEP = 'Open the ShipFence panel on this issue for the evidence.';
+const MAX_KEYS = 3;
 
-const clip = (text) => (text.length <= TRANSITION_MESSAGE_LIMIT ? text : `${text.slice(0, TRANSITION_MESSAGE_LIMIT - 3).trimEnd()}...`);
+const ruleName = (rule) => (Object.hasOwn(RULE_NAMES, rule) ? RULE_NAMES[rule] : String(rule));
 
-/** Message for a transition refused because the gate is BLOCK. */
+function reasonFor(r) {
+  const keys = (r.evidence || []).map((e) => e?.safeLabel).filter((k) => typeof k === 'string' && k !== '');
+  const shown = keys.slice(0, MAX_KEYS).join(', ');
+  const more = keys.length > MAX_KEYS ? ` and ${keys.length - MAX_KEYS} more` : '';
+  return `${ruleName(r.rule)}: ${r.message}${shown ? ` (${shown}${more})` : ''}`;
+}
+
+/**
+ * Message for a transition refused because the gate is BLOCK.
+ * The first and last sentences are always kept. Reasons are added whole while they fit, so a
+ * long list never cuts a key in half or drops the pointer to the panel.
+ */
 export function blockedTransitionMessage(result) {
-  const blocking = (result?.rules || []).filter((r) => r.status === 'BLOCK');
-  const reasons = blocking.map((r) => {
-    const keys = (r.evidence || []).map((e) => e.safeLabel).filter((k) => typeof k === 'string' && k !== '');
-    const shown = keys.slice(0, MAX_KEYS).join(', ');
-    const more = keys.length > MAX_KEYS ? ` and ${keys.length - MAX_KEYS} more` : '';
-    const list = shown ? ` (${shown}${more})` : '';
-    return `${RULE_NAMES[r.rule] || r.rule}: ${r.message}${list}`;
-  });
   const score = Number.isFinite(result?.score) ? ` (score ${result.score}/100)` : '';
-  const why = reasons.length ? ` ${reasons.join(' ')}` : '';
-  return clip(`ShipFence: BLOCKED${score}.${why} ${NEXT_STEP}`);
+  const head = `ShipFence: BLOCKED${score}.`;
+  const reasons = (result?.rules || []).filter((r) => r?.status === 'BLOCK').map(reasonFor);
+
+  const parts = [head];
+  let used = head.length + 1 + NEXT_STEP.length;
+  for (let i = 0; i < reasons.length; i += 1) {
+    const left = reasons.length - i;
+    const tail = left > 1 ? ` And ${left - 1} more failing rule(s).` : '';
+    if (used + 1 + reasons[i].length + tail.length > TRANSITION_MESSAGE_LIMIT) {
+      const note = `And ${left} more failing rule(s).`;
+      if (used + 1 + note.length <= TRANSITION_MESSAGE_LIMIT) parts.push(note);
+      break;
+    }
+    parts.push(reasons[i]);
+    used += 1 + reasons[i].length;
+  }
+  parts.push(NEXT_STEP);
+  return parts.join(' ');
 }
 
 const REFUSALS = {
