@@ -63,7 +63,7 @@ export const DynamicTable = ({ caption, head, rows = [], emptyView, isLoading })
   React.createElement('DynamicTable', { caption, isLoading },
     React.createElement('TableHead', null, head.cells.map((c) => React.createElement('HeadCell', { key: c.key }, c.content))),
     rows.length === 0 ? emptyView : rows.map((r) => React.createElement('Row', { key: r.key, rowKey: r.key, isHighlighted: r.isHighlighted }, r.cells.map((c) => React.createElement('Cell', { key: c.key, cellKey: c.key }, c.content)))));
-export const EmptyState = ({ header, description, primaryAction }) => React.createElement('EmptyState', { header }, description, primaryAction);
+export const EmptyState = ({ header, headingLevel, description, primaryAction }) => React.createElement('EmptyState', { header, headingLevel }, description, primaryAction);
 const ForgeReconciler = { render: (element) => { globalThis.__shipfenceRoot = element; } };
 export default ForgeReconciler;
 `,

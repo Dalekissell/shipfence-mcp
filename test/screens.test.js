@@ -12,7 +12,7 @@ import { evaluateGate } from '../src/policy/engine.js';
 import { normalizePolicy, DEFAULT_POLICY } from '../src/policy/defaults.js';
 import { boardResponse, BOARD_OVERRIDE_NOTE, ROW_ERROR } from '../src/policy/board.js';
 import { healthRows, healthSummary } from '../src/policy/health.js';
-import { act, all, build, buildBridge, buildUiKit, button, cleanup, click, headings, mountEntry, reactUrl, readSrc, srcUrl, text, textOf, unmountAll } from './fixtures/ui-harness.js';
+import { act, all, build, buildBridge, buildUiKit, button, cleanup, click, headings, mountEntry, reactUrl, readSrc, settle, srcUrl, text, textOf, unmountAll } from './fixtures/ui-harness.js';
 
 after(cleanup);
 
@@ -145,10 +145,13 @@ describe('release board', () => {
     for (const n of rowsOf(r)) assert.equal(cell(n, 'verdict').findAll((c) => c.type === 'Icon')[0].props.label, '');
   });
 
-  test('the page says the rows are keys only, that a row has no override, and when it was checked', async () => {
+  test('the page says the rows are keys only, where overrides are recorded, and when it was checked, with the exact time in the text', async () => {
     const { r } = await mountEntry(boardUrl, { listGates: ok(THREE()) });
-    assert.match(text(r), /Fixed rules, no AI in the verdict\. Results are from just now\./);
-    assert.match(text(r), /Rows show issue keys only\. A row has no override: an override is recorded on one issue, in the ShipFence panel on that issue\./);
+    assert.match(text(r), /Fixed rules, no AI in the verdict\. Results are from just now \(12:00 UTC\)\./);
+    assert.match(text(r), /Rows show issue keys only\. Overrides are recorded on an issue, in its ShipFence panel\./);
+    assert.ok(!text(r).includes('A row has no override'));
+    // No time on the board is behind a hover.
+    assert.equal(all(r, 'Tooltip').length, 0);
     assert.ok(!text(r).includes('SQL injection'));
     assert.ok(!text(r).includes('Payments'));
   });
@@ -177,8 +180,9 @@ describe('release board', () => {
     assert.ok(!body.includes('issues you cannot open'));
     for (const label of ['Record override', 'Re-run gate']) assert.equal(m.findAll((n) => (n.type === 'Button' || n.type === 'LoadingButton') && textOf(n) === label).length, 0, label);
     assert.equal(m.findAll((n) => n.type === 'Tabs').length, 0);
-    // In the modal the verdict heading sits one level down, like the spotlight.
-    assert.deepEqual(m.findAll((n) => n.type === 'Heading' && n.props.size === 'large' && n.props.as === 'h3').map(textOf), ['BLOCKED']);
+    // The dialog's title is its first heading: the verdict is the second level and each rule card the third.
+    assert.deepEqual(m.findAll((n) => n.type === 'Heading' && n.props.size === 'large' && n.props.as === 'h2').map(textOf), ['BLOCKED']);
+    assert.deepEqual(m.findAll((n) => n.type === 'Heading' && n.props.as === 'h3').map(textOf), ['No open blockers', 'No active incidents', 'Rollback runbook fresh', 'No change freeze', 'Release scope complete']);
     const open = m.findAll((n) => n.type === 'LinkButton')[0];
     assert.deepEqual([textOf(open), open.props.href], ['Open version in Jira', 'https://x/projects/SHIP/versions/2']);
     await click(m.findAll((n) => n.type === 'Button' && textOf(n) === 'Close')[0]);
@@ -216,7 +220,9 @@ describe('release board', () => {
     const { r } = await mountEntry(boardUrl, { listGates: ok(data) });
     assert.deepEqual(rowsOf(r)[0].findAll((c) => c.type === 'Cell').map(textOf), ['v1', '12 Dec 2026', 'Blocked', 'No score', ROW_ERROR, 'Not known', 'View checks']);
     assert.deepEqual(headings(r, 'h3'), ['BLOCKED']);
-    assert.match(text(r), /Blocked 1 Warn 0 Clear 1 Could not verify 1/);
+    // The count says what the row says: blocked. "Could not verify" is not counted for a row that reads "Blocked".
+    assert.match(text(r), /Blocked 1 Warn 0 Clear 1 Next to ship/);
+    assert.ok(!text(r).includes('Could not verify'));
     await click(viewChecks(r, 'version:1'));
     assert.match(textOf(modal(r)), /BLOCKED BLOCKED The gate could not run The gate could not run\. Re-run all gates to try again\./);
     assert.doesNotMatch(textOf(modal(r)), /CLEAR TO SHIP|\/100/);
@@ -236,6 +242,7 @@ describe('release board', () => {
     const { r } = await mountEntry(boardUrl, { listGates: ok(boardOf([projectRow()])) });
     const empty = all(r, 'EmptyState')[0];
     assert.equal(empty.props.header, 'No unreleased versions');
+    assert.equal(empty.props.headingLevel, 2, 'under the page heading, not two levels down');
     assert.match(textOf(empty), /Create a version in Releases, then come back here\. Or open any issue and use the ShipFence release gate panel\./);
     const link = empty.findAll((n) => n.type === 'LinkButton')[0];
     assert.deepEqual([textOf(link), link.props.href], ['Open Releases', 'https://x/projects/SHIP?selectedItem=releases']);
@@ -249,6 +256,11 @@ describe('release board', () => {
     const { r } = await mountEntry(boardUrl, { listGates: ok(boardOf(rows, { shown: 15, total: 22, truncated: true })) });
     const notice = all(r, 'SectionMessage')[0];
     assert.equal(notice.props.title, 'Not every version is shown');
+    // It sits under the summary and the next release and above the table: the page still opens on the state of the project.
+    const page = text(r);
+    assert.ok(page.indexOf('Next to ship') < page.indexOf('Not every version is shown'));
+    assert.ok(page.indexOf('Blocked 0 Warn 0 Clear 1') < page.indexOf('Not every version is shown'));
+    assert.ok(page.indexOf('Not every version is shown') < page.indexOf('Unreleased versions, worst verdict first'));
     assert.match(textOf(notice), /Showing the first 15 of 22 unreleased versions, by release date\. The others were not checked\./);
     const none = await mountEntry(boardUrl, { listGates: ok(boardOf(rows)) });
     assert.equal(all(none.r, 'SectionMessage').length, 0);
@@ -310,8 +322,101 @@ describe('release board', () => {
   test('time passing re-words "Results are from" and reads nothing again', async () => {
     const { r, calls } = await mountEntry(boardUrl, { listGates: ok(THREE()) });
     await act(async () => mock.timers.tick(5 * 60000));
-    assert.match(text(r), /Results are from 5 min ago\./);
+    assert.match(text(r), /Results are from 5 min ago \(12:00 UTC\)\./);
     assert.equal(calls.length, 1);
+  });
+
+  // An override on a row: from the engine, through the projection the resolver uses.
+  const COVERS = [{ rule: 'NO_OPEN_BLOCKERS', code: 'OPEN_BLOCKERS', ids: ['SHIP-7'] }];
+  const overriddenGate = (expiresAt) =>
+    gateFor('v2.4.0', {
+      issues: [blocker(7, 'v2.4.0')],
+      overrides: [{ id: 'o-1', target: 'release:SHIP:v2.4.0', approver: 'Ana Lead', reason: 'CAB approved hotfix', recordedBy: 'acc-ana', createdAt: at(-60), expiresAt, covers: COVERS }],
+    });
+  const withOverride = (expiresAt) => boardOf([versionRow(2, 'v2.4.0', overriddenGate(expiresAt), { releaseDate: '2026-12-12' }), projectRow()]);
+  const afterItEnded = () => boardOf([versionRow(2, 'v2.4.0', gateFor('v2.4.0', { issues: [blocker(7, 'v2.4.0')] }), { releaseDate: '2026-12-12' }), projectRow()]);
+
+  test('when an override ends with the board open, the board is read again, once: the slab, the row and the counts stop saying it is covered', async () => {
+    const replies = { listGates: ok(withOverride(at(10))) };
+    const { r, calls } = await mountEntry(boardUrl, replies);
+    assert.deepEqual(headings(r, 'h3'), ['CLEAR TO SHIP (OVERRIDDEN)']);
+    assert.equal(textOf(cell(rowsOf(r)[0], 'verdict')), 'Overridden');
+    assert.match(text(r), /Blocked 0 Warn 0 Clear 1 Overridden 1/);
+    replies.listGates = ok(afterItEnded());
+
+    // Still running: time passing reads nothing.
+    await act(async () => mock.timers.tick(9 * 60000));
+    assert.equal(calls.length, 1);
+    assert.deepEqual(headings(r, 'h3'), ['CLEAR TO SHIP (OVERRIDDEN)']);
+
+    // It ends. The board is read again and the engine's answer replaces the old one.
+    await act(async () => mock.timers.tick(60000));
+    await settle();
+    assert.equal(calls.length, 2);
+    assert.deepEqual(headings(r, 'h3'), ['BLOCKED']);
+    assert.equal(textOf(cell(rowsOf(r)[0], 'verdict')), 'Blocked');
+    assert.match(text(r), /Blocked 1 Warn 0 Clear 0 Next to ship/);
+    assert.ok(!text(r).includes('Overridden') && !text(r).includes('OVERRIDDEN'));
+
+    // Later ticks start nothing more.
+    await act(async () => mock.timers.tick(30 * 60000));
+    await settle();
+    assert.equal(calls.length, 2);
+  });
+
+  test('if the app still returns the ended override, the board does not ask again and again', async () => {
+    const { r, calls } = await mountEntry(boardUrl, { listGates: ok(withOverride(at(10))) });
+    await act(async () => mock.timers.tick(11 * 60000));
+    await settle();
+    assert.equal(calls.length, 2);
+    await act(async () => mock.timers.tick(20 * 60000));
+    await settle();
+    assert.equal(calls.length, 2, 'once for that override, never once per tick');
+    // What is on screen says the override has ended.
+    assert.match(text(r), /Override by Ana Lead\. It has ended\./);
+  });
+
+  test('an override that ends while its detail is open: the detail shows the new answer too', async () => {
+    const replies = { listGates: ok(withOverride(at(10))) };
+    const { r } = await mountEntry(boardUrl, replies);
+    await click(viewChecks(r, 'version:2'));
+    assert.match(textOf(modal(r)), /CLEAR TO SHIP \(OVERRIDDEN\)/);
+    assert.match(textOf(modal(r)), /Approved by Ana Lead\. Audited override on file\./);
+    assert.ok(!textOf(modal(r)).includes('CAB approved'));
+    replies.listGates = ok(afterItEnded());
+    await act(async () => mock.timers.tick(10 * 60000));
+    await settle();
+    assert.match(textOf(modal(r)), /BLOCKED BLOCKED 60 \/100/);
+    assert.ok(!textOf(modal(r)).includes('OVERRIDDEN'));
+  });
+
+  test('a block no override can cover: the detail gives the engine\'s reason and never says to record one', async () => {
+    const unverified = gateFor('v1', { issues: [blocker(7, 'v1')], sources: { confluence: { ok: false, error: 'Confluence search returned HTTP 401' } } });
+    const off = gateFor('v2', { issues: [blocker(8, 'v2')], policy: { allowOverrides: false } });
+    const plain = gateFor('v3', { issues: [blocker(9, 'v3')] });
+    const { r } = await mountEntry(boardUrl, { listGates: ok(boardOf([versionRow(1, 'v1', unverified), versionRow(2, 'v2', off), versionRow(3, 'v3', plain), projectRow()])) });
+    await click(viewChecks(r, 'version:1'));
+    assert.match(textOf(modal(r)), /No override can cover this\./);
+    assert.match(textOf(modal(r)), /A source could not be read\. Overrides never cover that\./);
+    assert.ok(!/record an override|release issue/i.test(textOf(modal(r))));
+    await act(async () => modal(r).props.onClose());
+    await click(viewChecks(r, 'version:2'));
+    assert.match(textOf(modal(r)), /Overrides disabled by policy\./);
+    assert.ok(!/record an override|release issue/i.test(textOf(modal(r))));
+    await act(async () => modal(r).props.onClose());
+    // Only a block an override could cover says where one is recorded.
+    await click(viewChecks(r, 'version:3'));
+    assert.ok(textOf(modal(r)).includes(BOARD_OVERRIDE_NOTE));
+    assert.equal(BOARD_OVERRIDE_NOTE, 'To record an override, open the release issue and use the ShipFence panel.');
+  });
+
+  test('the board could not be read in time: an error with the reason and a way to try again', async () => {
+    const { r } = await mountEntry(boardUrl, { listGates: { ok: false, code: 'BOARD_TIMEOUT', error: 'ShipFence could not load the release gates in time. Try again.' } });
+    const message = all(r, 'SectionMessage')[0];
+    assert.deepEqual([message.props.appearance, message.props.title], ['error', 'Release gates could not be loaded']);
+    assert.match(textOf(message), /could not load the release gates in time/);
+    assert.equal(button(r, 'Try again').length, 1);
+    assert.equal(rowsOf(r).length, 0);
   });
 });
 
@@ -330,7 +435,7 @@ const PROBES = {
 };
 const health = (over = {}) => {
   const rows = healthRows({ ...PROBES, ...over }, { policy: POLICY, now: at(0) });
-  return ok({ checkedAt: at(0), rows, summary: healthSummary(rows) });
+  return ok({ checkedAt: at(0), rows, summary: healthSummary(rows, { policy: POLICY }) });
 };
 const setup = (r) => all(r, 'Box').find((n) => n.findAll((h) => h.type === 'Heading' && textOf(h) === 'Setup check').length > 0);
 const setupRows = (r) =>
@@ -353,7 +458,9 @@ describe('admin page: setup check', () => {
     const { r, calls } = await mountEntry(adminUrl, { getPolicy: ok(policyState()), healthCheck: health() });
     assert.deepEqual(calls, [['getPolicy', undefined], ['healthCheck', undefined]]);
     const box = setup(r);
-    assert.match(textOf(box), /Setup check Run setup check again 2026-12-10 12:00 UTC All 8 checks passed\. Checked just now\./);
+    assert.match(textOf(box), /Setup check Run setup check again All 8 checks passed\. Checked just now \(2026-12-10 12:00 UTC\)\./);
+    // The exact time is in the text, not behind a hover. The one hover left is the full policy fingerprint.
+    assert.deepEqual(box.findAll((n) => n.type === 'Tooltip').map((n) => n.props.content), ['ab'.repeat(32)]);
     assert.deepEqual(setupRows(r), ['OK', 'OK', 'OK', 'OK', 'OK', 'OK', 'OK', 'OK', 'Not checked']);
     assert.match(textOf(box), /Jira search OK ShipFence can search Jira issues\./);
     assert.match(textOf(box), /External MCP access Not checked Not checked: ShipFence cannot detect whether external MCP access is switched on for this site\. To check it by hand, follow "Enable the MCP tools for external clients" in the README\./);
@@ -427,6 +534,23 @@ describe('admin page: setup check', () => {
     const reply = ok({ checkedAt: at(0), summary: { line: 'One row.' }, rows: [{ id: 'x', name: 'New check', status: 'great', detail: 'Something new.', fix: null }] });
     const { r } = await mountEntry(adminUrl, { getPolicy: ok(policyState()), healthCheck: reply });
     assert.deepEqual(setupRows(r), ['Failed']);
+  });
+
+  test('a check still in flight when the section leaves the page is dropped: nothing is set after it has gone', async () => {
+    let finish;
+    const errors = [];
+    const original = console.error;
+    console.error = (...args) => errors.push(args.join(' '));
+    try {
+      const { r } = await mountEntry(adminUrl, { getPolicy: ok(policyState()), healthCheck: () => new Promise((resolve) => (finish = resolve)) });
+      assert.match(textOf(setup(r)), /Running setup check\./);
+      await unmountAll();
+      await act(async () => finish(health()));
+      await settle();
+      assert.deepEqual(errors, []);
+    } finally {
+      console.error = original;
+    }
   });
 
   test('someone who is not a Jira admin sees neither the policy nor the setup check, and it is not run', async () => {

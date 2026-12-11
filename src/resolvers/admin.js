@@ -113,7 +113,7 @@ resolver.define(
       settled(() => probeStorage()),
     ]);
     const rows = healthRows({ jiraSearch, runbooks, incidents, permissionLookup, storage, policy: policyProbe }, { policy, now });
-    return { checkedAt: now.toISOString(), rows, summary: healthSummary(rows) };
+    return { checkedAt: now.toISOString(), rows, summary: healthSummary(rows, { policy }) };
   }),
 );
 

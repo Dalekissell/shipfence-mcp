@@ -5,7 +5,8 @@
 // can see projects the viewer cannot.
 //
 // Before anything is read as the app, the viewer must hold Browse Projects on that project,
-// asked as the viewer. If Jira cannot confirm it, the answer is no.
+// asked as the viewer. If Jira cannot confirm it, the answer is no. If Jira does not answer
+// inside the board's time budget, the board is not shown and the page says it timed out.
 //
 // The gates are read as the app, so each row is the verdict every other surface gives. What
 // is returned is counts, keys and rule messages only (policy/board.js): no issue summary and
@@ -19,7 +20,7 @@ import { isProjectKey } from '../policy/inputs.js';
 import { boardResponse } from '../policy/board.js';
 
 const resolver = new Resolver();
-const KNOWN_CODES = new Set(['NO_PROJECT', 'FORBIDDEN', 'VERSIONS_UNAVAILABLE']);
+const KNOWN_CODES = new Set(['NO_PROJECT', 'FORBIDDEN', 'VERSIONS_UNAVAILABLE', 'BOARD_TIMEOUT']);
 const VIA = 'board';
 
 const refuse = (code, message) => {
@@ -44,15 +45,11 @@ resolver.define(
     const projectKey = context?.extension?.project?.key;
     if (!isProjectKey(projectKey)) throw refuse('NO_PROJECT', 'ShipFence could not identify the project from this page.');
 
-    let allowed = false;
-    try {
-      allowed = (await viewerCanBrowseProject(api.asUser(), projectKey)) === true;
-    } catch {
-      allowed = false; // could not check: not allowed
-    }
-    if (!allowed) throw refuse('FORBIDDEN', `You need Browse projects permission in ${projectKey} to see its release gates.`);
-
-    return boardResponse(await runGatesForReleases(projectKey, { reader: api.asApp(), via: VIA }));
+    // The viewer's permission is asked inside the board's own time budget, as its first step,
+    // and the gates are read as the app only after it says yes. No budget is passed here: the
+    // board's own limit is the only one, and it is kept under Forge's limit for a resolver.
+    const canBrowse = (key) => viewerCanBrowseProject(api.asUser(), key);
+    return boardResponse(await runGatesForReleases(projectKey, { reader: api.asApp(), via: VIA, canBrowse }));
   }),
 );
 

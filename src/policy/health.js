@@ -10,7 +10,7 @@
 // unless a probe said so. A failed probe is described by its HTTP status and nothing else.
 
 import { docAgeDays } from './engine.js';
-import { shortHash } from './panel.js';
+import { POLICY_LABELS, shortHash } from './panel.js';
 
 export const HEALTH = Object.freeze({ OK: 'ok', WARN: 'warn', FAIL: 'fail', INFO: 'info' });
 
@@ -23,10 +23,16 @@ const info = (id, name, detail, fix = null) => ({ id, name, status: HEALTH.INFO,
 const errorText = (probe) => (Number.isInteger(probe?.httpStatus) ? `HTTP ${probe.httpStatus}` : 'request failed');
 const AGAIN = 'Run the setup check again. If it keeps failing, check that ShipFence is installed on Jira and the site is up.';
 
-function jiraRow(probe) {
+// What a gate does about a source it cannot read is a policy setting ("Block when a source
+// cannot be read"). The rows say what this site's gates do, not what the default would do.
+const gatesAre = (policy) => (policy?.failClosed === false ? 'warns' : 'is blocked');
+const days = (n) => `${n} ${n === 1 ? 'day' : 'days'}`;
+const label = (key) => (Object.hasOwn(POLICY_LABELS, key) ? `"${POLICY_LABELS[key]}"` : 'a setting this page does not know');
+
+function jiraRow(probe, policy) {
   const name = 'Jira search';
   if (probe?.ok === true) return ok('jira', name, 'ShipFence can search Jira issues.');
-  return fail('jira', name, `ShipFence could not search Jira issues (${errorText(probe)}). Every gate is blocked until it can.`, AGAIN);
+  return fail('jira', name, `ShipFence could not search Jira issues (${errorText(probe)}). Every gate ${gatesAre(policy)} until it can.`, AGAIN);
 }
 
 function confluenceRow(probe) {
@@ -43,7 +49,7 @@ function confluenceRow(probe) {
 function runbookRow(probe, policy, now) {
   const name = 'Rollback runbook';
   if (probe?.ok !== true || !Array.isArray(probe.pages)) {
-    return fail('runbook', name, 'Not checked: Confluence could not be searched.', 'Fix the Confluence search first. This row follows it.');
+    return fail('runbook', name, `Could not be checked, because the Confluence search failed. Every gate ${gatesAre(policy)} on the runbook rule until it can.`, 'Fix the Confluence search first. This row follows it.');
   }
   if (probe.pages.length === 0) {
     const none = 'No page labelled or titled runbook or rollback was found.';
@@ -59,11 +65,11 @@ function runbookRow(probe, policy, now) {
     return warn(
       'runbook',
       name,
-      `A runbook page was found, but the freshest is ${age} day(s) old. The limit is ${policy.maxStaleDocDays}. Gates warn.`,
+      `A runbook page was found, but the freshest is ${days(age)} old. The limit is ${days(policy.maxStaleDocDays)}. Gates warn.`,
       'Update the runbook page, or raise "Runbook is stale after (days)" on the Policy tab.',
     );
   }
-  return ok('runbook', name, `A runbook page was found. The freshest is ${age} day(s) old.`);
+  return ok('runbook', name, `A runbook page was found. The freshest is ${days(age)} old.`);
 }
 
 function incidentRow(probe, policy) {
@@ -85,7 +91,7 @@ function incidentRow(probe, policy) {
     return fail(
       'incidents',
       name,
-      'No incident issue type is visible to ShipFence, but incident projects are set in policy. Every gate is blocked.',
+      `No incident issue type is visible to ShipFence, but incident projects are set in policy. Every gate ${gatesAre(policy)}.`,
       'Correct the names under Incident issue types on the Policy tab, or check that ShipFence can see those projects.',
     );
   }
@@ -93,11 +99,11 @@ function incidentRow(probe, policy) {
     return fail(
       'incidents',
       name,
-      `The incident search failed (${errorText(probe)}). Every gate is blocked.`,
+      `The incident search failed (${errorText(probe)}). Every gate ${gatesAre(policy)}.`,
       'Check that the projects under Incident projects on the Policy tab exist and that ShipFence can browse them.',
     );
   }
-  return fail('incidents', name, `ShipFence could not read the issue types (${errorText(probe)}). Every gate is blocked.`, AGAIN);
+  return fail('incidents', name, `ShipFence could not read the issue types (${errorText(probe)}). Every gate ${gatesAre(policy)}.`, AGAIN);
 }
 
 function permissionRow(probe) {
@@ -153,10 +159,10 @@ function policyRows(probe) {
   const defaulted = (Array.isArray(probe.invalid) ? probe.invalid : []).filter((key) => !blocking.includes(key));
   let row;
   if (blocking.length > 0) {
-    const names = blocking.map((key) => (Object.hasOwn(BLOCKING_NAMES, key) ? BLOCKING_NAMES[key] : String(key)));
+    const names = blocking.map((key) => (Object.hasOwn(BLOCKING_NAMES, key) ? BLOCKING_NAMES[key] : label(key)));
     row = fail('policy', name, `A stored value is not valid, so every gate is blocked: ${names.join(', ')}.`, 'Correct it on this page. The notice under the setup check says how.');
   } else if (defaulted.length > 0) {
-    row = warn('policy', name, `Some stored values are not valid, so their defaults are used: ${defaulted.join(', ')}.`, 'Click Save policy on the Policy tab to replace them.');
+    row = warn('policy', name, `Some stored values are not valid, so their defaults are used: ${defaulted.map(label).join(', ')}.`, 'Click Save policy on the Policy tab to replace them.');
   } else {
     row = ok('policy', name, 'The stored policy is valid.');
   }
@@ -184,7 +190,7 @@ const mcpRow = () =>
 export function healthRows(probes, { policy, now }) {
   const p = probes || {};
   return [
-    jiraRow(p.jiraSearch),
+    jiraRow(p.jiraSearch, policy),
     confluenceRow(p.runbooks),
     runbookRow(p.runbooks, policy, now),
     incidentRow(p.incidents, policy),
@@ -195,13 +201,19 @@ export function healthRows(probes, { policy, now }) {
   ];
 }
 
-/** `{ checked, attention, line }`. Rows that checked nothing are not counted. */
-export function healthSummary(rows) {
+/**
+ * `{ checked, attention, line }`. Rows that checked nothing are not counted. What a failed
+ * source does to a gate is said only when a row failed, and in the policy's own terms: a
+ * gate is blocked, or with "Block when a source cannot be read" off, it warns.
+ */
+export function healthSummary(rows, { policy } = {}) {
   const checked = (rows || []).filter((r) => r.status !== HEALTH.INFO);
   const attention = checked.filter((r) => r.status !== HEALTH.OK).length;
+  const failed = checked.some((r) => r.status === HEALTH.FAIL);
+  const needs = `${attention} of ${checked.length} checks ${attention === 1 ? 'needs' : 'need'} attention.`;
   return {
     checked: checked.length,
     attention,
-    line: attention === 0 ? `All ${checked.length} checks passed.` : `${attention} of ${checked.length} checks need attention. A gate that uses a failed source is blocked.`,
+    line: attention === 0 ? `All ${checked.length} checks passed.` : failed ? `${needs} A gate that uses a failed source ${gatesAre(policy)}.` : needs,
   };
 }

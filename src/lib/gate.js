@@ -233,17 +233,28 @@ const carriesVersion = (issue, name) => (issue.fixVersions || []).some((v) => re
 
 export class VersionsUnavailableError extends Error {
   constructor() {
-    super("ShipFence could not read this project's versions. Try again, or run the setup check on the ShipFence policy page.");
+    super("ShipFence could not read this project's versions. Try again. If it keeps failing, ask a Jira admin to run the setup check on the ShipFence policy page.");
     this.code = 'VERSIONS_UNAVAILABLE';
   }
 }
 
+/** The board could not get as far as a single row inside its time budget. Nothing is shown. */
+export class BoardTimeoutError extends Error {
+  constructor() {
+    super('ShipFence could not load the release gates in time. Try again.');
+    this.code = 'BOARD_TIMEOUT';
+  }
+}
+
 /**
- * Longest the board spends reading Jira and Confluence and writing history. What has not
- * answered by then is reported as not read, and what has not been recorded is not recorded.
+ * Longest the board spends on everything it does: the viewer's permission check, the policy
+ * read, reading Jira and Confluence, and writing history. What has not answered by then is
+ * reported as not read, and what has not been recorded is not recorded. It has to stay well
+ * under Forge's 25-second limit for a resolver.
  */
 export const BOARD_BUDGET_MS = 18000;
 const NOT_IN_TIME = 'the check did not finish in time';
+const TIMED_OUT = Symbol('timed out');
 
 // A time budget for a set of reads. `within(start, fallback)` gives the read's own answer, or
 // `fallback` if the budget runs out first. Once it has run out for one read it has run out
@@ -297,6 +308,10 @@ function checkedVersionRead(found, name, projectFound) {
  * The release board: one gate per unreleased version of a project, and one for all open
  * work in the project.
  *
+ * `canBrowse(projectKey)` is required: each entry point must prove the viewer may see the
+ * project. It is asked first, before anything is read as the app. Anything but a plain true
+ * is a refusal. If it has not answered when the budget runs out, the board is not shown.
+ *
  * The same engine, policy and inputs as `runGate` for a project-level gate with no service,
  * read as the app, so a row says what any other surface says about that release. What is
  * different is how much is read:
@@ -306,20 +321,22 @@ function checkedVersionRead(found, name, projectFound) {
  *  - Each row adds one blocker search. A version's search is by the version's numeric id, so
  *    a version name is never put in a query. The engine still counts unfinished work against
  *    the version's name, compared in code.
- *  - At most 15 versions are gated (policy/board.js), five rows at a time. With the project
- *    row that is at most 16 blocker searches.
- *  - Everything, history included, runs inside `budgetMs`. A source or a row's search that
- *    has not answered by then is reported as not read. A row's history write gets what is
- *    left of the budget, and never more than history's own limit, so the writes of 16 rows
- *    cannot add up past it. A run that is not recorded in time has no receipt and says so.
+ *  - At most 15 versions are gated (policy/board.js). Their searches run five at a time,
+ *    beside the one project-wide search, so a slow project search holds no version up. Then
+ *    the rows are judged and recorded five at a time.
+ *  - Everything runs inside `budgetMs`: the permission check, the policy read, every search
+ *    and every history write. A source or a search that has not answered by then is reported
+ *    as not read. A row's history write gets what is left of the budget, and never more than
+ *    history's own limit, so the writes of 16 rows cannot add up past it. A run that is not
+ *    recorded in time has no receipt and says so. If the permission check or the policy read
+ *    is what ran out of time, this throws `BoardTimeoutError`: no row is shown at all.
  *
- * Every version that was listed gets a row. The project is searched first: that answer is
- * the project row, and each version's own answer is checked against it (checkedVersionRead).
- * A search that fails, does not finish or does not pass that check gives the engine an
- * unreadable Jira source, which blocks under the default policy. So does a version with no
- * numeric id or no readable name: it is not searched. A row whose gate throws comes back
- * with `gate: null`: the board shows it as blocked. A row is never left out and never passes
- * on a failed read.
+ * Every version that was listed gets a row. Each version's own answer is checked against the
+ * project-wide search once both are in (checkedVersionRead). A search that fails, does not
+ * finish or does not pass that check gives the engine an unreadable Jira source, which
+ * blocks under the default policy. So does a version with no numeric id or no readable name:
+ * it is not searched. A row whose gate throws comes back with `gate: null`: the board shows
+ * it as blocked. A row is never left out and never passes on a failed read.
  *
  * If the version list itself cannot be read, this throws `VersionsUnavailableError` before
  * any row is run: the board cannot say which releases exist.
@@ -331,13 +348,22 @@ function checkedVersionRead(found, name, projectFound) {
  * no readable name, or when two rows would share one target: one stream of state changes
  * per real version, never two rows writing into the same one.
  */
-export async function runGatesForReleases(projectKeyInput, { reader, now = new Date(), via = 'board', budgetMs = BOARD_BUDGET_MS }) {
+export async function runGatesForReleases(projectKeyInput, { reader, canBrowse, now = new Date(), via = 'board', budgetMs = BOARD_BUDGET_MS }) {
   if (!isProjectKey(projectKeyInput)) throw new InputError('projectKey is not a valid Jira project key.');
   const projectKey = projectKeyInput;
   const within = timeBudget(budgetMs);
   const notRead = { ok: false, items: [], error: NOT_IN_TIME };
 
-  const { storedPolicy, policy, notes: policyNotes } = await loadPolicyForRun();
+  // A check that fails is a no. A check that has not answered in time is not an answer.
+  const allowed = typeof canBrowse === 'function' ? await within(() => Promise.resolve().then(() => canBrowse(projectKey)).catch(() => false), TIMED_OUT) : false;
+  if (allowed === TIMED_OUT) throw new BoardTimeoutError();
+  if (allowed !== true) throw new ForbiddenError(`You need Browse projects permission in ${projectKey} to see its release gates.`);
+
+  // Without the policy there is nothing to judge by, and a default policy could be a looser one.
+  const loaded = await within(() => loadPolicyForRun(), TIMED_OUT);
+  if (loaded === TIMED_OUT) throw new BoardTimeoutError();
+  const { storedPolicy, policy, notes: policyNotes } = loaded;
+
   const baseUrl = await within(() => jiraBaseUrl(reader), '');
   const [listed, incidents, runbooks] = await Promise.all([
     within(() => fetchVersions(reader, projectKey, baseUrl), { ok: false }),
@@ -345,7 +371,6 @@ export async function runGatesForReleases(projectKeyInput, { reader, now = new D
     within(() => fetchRunbooks(reader, { serviceName: null }), notRead),
   ]);
   if (!listed.ok) throw new VersionsUnavailableError();
-  const projectFound = await within(() => fetchBlockers(reader, { projectKey }, baseUrl), notRead);
 
   // What each row gates: its scope, its target and the name the release rule counts against.
   const describe = (version) => {
@@ -368,19 +393,35 @@ export async function runGatesForReleases(projectKeyInput, { reader, now = new D
     { key: 'project', kind: 'project', version: null },
   ].map((job) => ({ ...job, ...describe(job.version) }));
   const rowsWithTarget = (target) => jobs.filter((job) => job.target === target).length;
+  const inSteps = async (list, run) => {
+    const done = [];
+    for (let i = 0; i < list.length; i += CONCURRENCY) done.push(...(await Promise.all(list.slice(i, i + CONCURRENCY).map(run))));
+    return done;
+  };
 
-  const readVersion = async (version, release) => {
+  // The project-wide search is started now and not waited for: the version searches run
+  // beside it, so a project search that pages for a long time holds none of them up.
+  const projectRead = within(() => fetchBlockers(reader, { projectKey }, baseUrl), notRead).catch(() => ({ ok: false, items: [], error: 'request failed' }));
+  const searchVersion = async ({ version, release }) => {
     if (version.id === null) return { ok: false, items: [], error: 'the version has no numeric id' };
     if (release.name === null) return { ok: false, items: [], error: 'the version has no readable name' };
-    const found = await within(() => fetchBlockers(reader, { projectKey, versionId: version.id }, baseUrl), notRead);
-    return checkedVersionRead(found, release.name, projectFound);
+    try {
+      return await within(() => fetchBlockers(reader, { projectKey, versionId: version.id }, baseUrl), notRead);
+    } catch {
+      return { ok: false, items: [], error: 'request failed' };
+    }
   };
+  const versionJobs = jobs.filter((job) => job.version);
+  const versionReads = new Map((await inSteps(versionJobs, async (job) => [job.key, await searchVersion(job)])).map(([key, found]) => [key, found]));
+  const projectFound = await projectRead;
 
   const runRow = async ({ key, kind, version, scope, release, target }) => {
     try {
+      // A version's answer is judged only now, with the project-wide answer beside it.
+      const blockers = version ? checkedVersionRead(versionReads.get(key), release.name, projectFound) : projectFound;
       // Overrides are read inside the budget too. With none read the row is judged without one,
       // which can only be stricter. (An override is recorded on an issue, never on these targets.)
-      const [blockers, overrides] = await Promise.all([version ? readVersion(version, release) : projectFound, within(() => loadOverrides(target, now), [])]);
+      const overrides = await within(() => loadOverrides(target, now), []);
       const engineInput = engineInputFor({ target, scope, release, storedPolicy, now, blockers, incidents, runbooks, overrides });
       const plan =
         version && (release.name === null || rowsWithTarget(target) > 1) ? { record: false, note: NO_RECEIPT_FOR_SCOPE } : await historyPlan(scope, { reader, projectVersions: listed.names });
@@ -402,10 +443,7 @@ export async function runGatesForReleases(projectKeyInput, { reader, now = new D
     }
   };
 
-  const rows = [];
-  for (let i = 0; i < jobs.length; i += CONCURRENCY) {
-    rows.push(...(await Promise.all(jobs.slice(i, i + CONCURRENCY).map(runRow))));
-  }
+  const rows = await inSteps(jobs, runRow);
   return {
     projectKey,
     checkedAt: new Date(now).toISOString(),

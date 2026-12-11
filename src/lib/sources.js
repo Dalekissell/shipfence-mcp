@@ -156,7 +156,8 @@ export async function fetchRunbooks(requester, scope) {
       }));
     return { ok: true, items };
   } catch (e) {
-    return { ok: false, items: [], error: safeMessage(e) };
+    // `status` is the HTTP status when Confluence answered with an error. The setup check reads it.
+    return { ok: false, items: [], error: safeMessage(e), status: e instanceof SourceError && Number.isInteger(e.status) ? e.status : null };
   }
 }
 
@@ -351,16 +352,10 @@ export async function probeJiraSearch(requester) {
  * service narrows it? `{ ok, pages: [{ lastUpdated }] }`. Page titles and links are not returned.
  */
 export async function probeRunbooks(requester) {
-  try {
-    const res = await requester.requestConfluence(route`/wiki/rest/api/search?cql=${runbookCql({ serviceName: null })}&limit=10`, {
-      headers: { Accept: 'application/json' },
-    });
-    const data = await readJson(res, 'Confluence search');
-    const pages = (data.results || []).filter((r) => r.content && r.content.type === 'page');
-    return { ok: true, pages: pages.map((r) => ({ lastUpdated: r.lastModified || r.content.version?.when || null })) };
-  } catch (e) {
-    return probeFailure(e);
-  }
+  // The gate's own read, so the setup check tests the call a gate makes and cannot drift from it.
+  const read = await fetchRunbooks(requester, { serviceName: null });
+  if (!read.ok) return { ok: false, httpStatus: Number.isInteger(read.status) ? read.status : null };
+  return { ok: true, pages: read.items.map((p) => ({ lastUpdated: p.lastUpdated })) };
 }
 
 /**

@@ -3,6 +3,7 @@
 import { test, describe, mock, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
 
 import { HEALTH, healthRows, healthSummary } from '../src/policy/health.js';
 import { normalizePolicy } from '../src/policy/defaults.js';
@@ -37,7 +38,7 @@ describe('setup check rows', () => {
       ['policy-hash', 'ok'],
       ['mcp', 'info'],
     ]);
-    assert.equal(rowOf('runbook').detail, 'A runbook page was found. The freshest is 2 day(s) old.');
+    assert.equal(rowOf('runbook').detail, 'A runbook page was found. The freshest is 2 days old.');
     assert.equal(rowOf('incidents').detail, 'Found: [System] Incident. The incident search works.');
     assert.equal(rowOf('permission').detail, "ShipFence can check a caller's Jira permissions. Tested with your account on SHIP.");
     assert.equal(rowOf('policy-hash').detail, 'Policy in effect: abababababab. A verdict made with this policy shows the same value in its footer.');
@@ -78,6 +79,9 @@ describe('setup check rows', () => {
         if (r.status === 'warn' || r.status === 'fail') assert.ok(typeof r.fix === 'string' && r.fix.length > 10, `${r.id} needs a fix`);
         if (r.status === 'ok') assert.equal(r.fix, null, r.id);
         assert.ok(!/—|–/.test(`${r.detail}${r.fix ?? ''}`));
+        // What a person reads has real plurals and no policy key names.
+        assert.ok(!/\(s\)/.test(`${r.detail}${r.fix ?? ''}`), r.detail);
+        assert.ok(!/\b(max[A-Z]\w+|freezeWindows|failClosed|checkIncidents|incidentIssueTypes|incidentProjectKeys|requireRollbackRunbook)\b/.test(`${r.detail}${r.fix ?? ''}`), r.detail);
       }
     }
   });
@@ -89,6 +93,23 @@ describe('setup check rows', () => {
       assert.deepEqual(all.filter((r) => r.status === 'info').map((r) => r.id), ['mcp']);
     }
     assert.equal(healthRows(undefined, { policy: POLICY, now: NOW }).filter((r) => r.status === 'fail').length, 7);
+  });
+
+  test('a failed source is said to block only where policy blocks: with "Block when a source cannot be read" off it warns', () => {
+    const lenient = { ...POLICY, failClosed: false };
+    const down = { jiraSearch: { ok: false, httpStatus: 503 }, runbooks: { ok: false, httpStatus: 401 }, incidents: { ok: false, httpStatus: 400, step: 'search' } };
+    assert.equal(rowOf('jira', down).detail, 'ShipFence could not search Jira issues (HTTP 503). Every gate is blocked until it can.');
+    assert.equal(rowOf('jira', down, lenient).detail, 'ShipFence could not search Jira issues (HTTP 503). Every gate warns until it can.');
+    assert.equal(rowOf('incidents', down).detail, 'The incident search failed (HTTP 400). Every gate is blocked.');
+    assert.equal(rowOf('incidents', down, lenient).detail, 'The incident search failed (HTTP 400). Every gate warns.');
+    // The runbook row does not say "Not checked" beside a Failed status.
+    assert.equal(rowOf('runbook', down).status, 'fail');
+    assert.equal(rowOf('runbook', down).detail, 'Could not be checked, because the Confluence search failed. Every gate is blocked on the runbook rule until it can.');
+    assert.equal(rowOf('runbook', down, lenient).detail, 'Could not be checked, because the Confluence search failed. Every gate warns on the runbook rule until it can.');
+    for (const id of ['jira', 'runbook', 'incidents']) assert.equal(rowOf(id, down, lenient).status, 'fail', id);
+    // A stored value that is not valid blocks whatever that setting says.
+    const invalid = { policy: { ok: true, invalid: ['freezeWindows'], blocking: ['freezeWindows'], policyHash: HASH } };
+    assert.match(rowOf('policy', invalid, lenient).detail, /so every gate is blocked: the change freezes\./);
   });
 
   test('Jira search: ok or fail, and a failure says the HTTP status and nothing else', () => {
@@ -112,7 +133,8 @@ describe('setup check rows', () => {
     assert.equal(statusOf('runbook', { runbooks: { ok: true, pages: [{ lastUpdated: daysBefore(30) }] } }), 'ok');
     const stale = rowOf('runbook', { runbooks: { ok: true, pages: [{ lastUpdated: daysBefore(31) }, { lastUpdated: daysBefore(90) }] } });
     assert.equal(stale.status, 'warn');
-    assert.equal(stale.detail, 'A runbook page was found, but the freshest is 31 day(s) old. The limit is 30. Gates warn.');
+    assert.equal(stale.detail, 'A runbook page was found, but the freshest is 31 days old. The limit is 30 days. Gates warn.');
+    assert.equal(rowOf('runbook', { runbooks: { ok: true, pages: [{ lastUpdated: daysBefore(1) }] } }).detail, 'A runbook page was found. The freshest is 1 day old.');
     assert.match(stale.fix, /Runbook is stale after \(days\)/);
     assert.equal(statusOf('runbook', { runbooks: { ok: true, pages: [{ lastUpdated: 'not a date' }] } }), 'warn');
     const none = rowOf('runbook', { runbooks: { ok: true, pages: [] } });
@@ -165,7 +187,9 @@ describe('setup check rows', () => {
   test('stored policy: valid is ok, a defaulted value warns, a blocking value fails and is named in plain words', () => {
     const defaulted = rowOf('policy', { policy: { ok: true, invalid: ['maxStaleDocDays'], blocking: [], policyHash: HASH } });
     assert.equal(defaulted.status, 'warn');
-    assert.match(defaulted.detail, /their defaults are used: maxStaleDocDays\./);
+    assert.equal(defaulted.detail, 'Some stored values are not valid, so their defaults are used: "Runbook is stale after (days)".');
+    // A key this page has no label for is not printed raw.
+    assert.match(rowOf('policy', { policy: { ok: true, invalid: ['somethingNew'], blocking: [], policyHash: HASH } }).detail, /their defaults are used: a setting this page does not know\./);
     const blocking = rowOf('policy', { policy: { ok: true, invalid: ['freezeWindows', 'maxUnfinishedIssues', 'maxStaleDocDays'], blocking: ['freezeWindows', 'maxUnfinishedIssues'], policyHash: HASH } });
     assert.equal(blocking.status, 'fail');
     assert.equal(blocking.detail, 'A stored value is not valid, so every gate is blocked: the change freezes, the unfinished-work limit.');
@@ -199,6 +223,11 @@ describe('setup check rows', () => {
     assert.deepEqual(healthSummary(rows()), { checked: 8, attention: 0, line: 'All 8 checks passed.' });
     const bad = healthSummary(rows({ jiraSearch: { ok: false, httpStatus: 500 }, runbooks: { ok: true, pages: [{ lastUpdated: daysBefore(45) }] } }));
     assert.deepEqual(bad, { checked: 8, attention: 2, line: '2 of 8 checks need attention. A gate that uses a failed source is blocked.' });
+    // What a failed source does is said only when a row failed, and in this site's own terms.
+    const warnOnly = healthSummary(rows({ runbooks: { ok: true, pages: [{ lastUpdated: daysBefore(45) }] } }));
+    assert.deepEqual(warnOnly, { checked: 8, attention: 1, line: '1 of 8 checks needs attention.' });
+    const lenient = { ...POLICY, failClosed: false };
+    assert.equal(healthSummary(rows({ jiraSearch: { ok: false, httpStatus: 500 } }, lenient), { policy: lenient }).line, '1 of 8 checks needs attention. A gate that uses a failed source warns.');
     assert.equal(healthSummary(rows({}, { ...POLICY, checkIncidents: false })).checked, 7);
     assert.deepEqual(healthSummary(undefined), { checked: 0, attention: 0, line: 'All 0 checks passed.' });
   });
@@ -498,7 +527,7 @@ describe('admin resolver: healthCheck', () => {
     site.pages = [page('Old rollback runbook', 45)];
     const res = await invoke();
     assert.equal(row(res, 'runbook').status, 'warn');
-    assert.match(row(res, 'runbook').detail, /45 day\(s\) old\. The limit is 30\./);
+    assert.match(row(res, 'runbook').detail, /45 days old\. The limit is 30 days\./);
   });
 });
 
@@ -534,6 +563,23 @@ describe('probes on their own', () => {
     assert.deepEqual(await probePermissionLookup(app, fakeRequester('user'), 'acc-admin'), { tested: true, ok: true, found: true, projectKey: 'SHIP' });
     site.lookupFinds = false;
     assert.deepEqual(await probePermissionLookup(app, fakeRequester('user'), 'acc-admin'), { tested: true, ok: true, found: false, projectKey: 'SHIP' });
+  });
+
+  test('the runbook probe is the gate\'s own runbook read: same request, and the HTTP status is kept', async () => {
+    const { fetchRunbooks } = await import('../src/lib/sources.js');
+    await fetchRunbooks(fakeRequester('app'), { serviceName: null });
+    await probeRunbooks(fakeRequester('app'));
+    const [gateCall, probeCall] = calls.filter((c) => c.path.startsWith('/wiki/'));
+    assert.equal(probeCall.path, gateCall.path);
+    assert.equal(probeCall.as, 'app');
+    site.confluenceStatus = 401;
+    const failed = await fetchRunbooks(fakeRequester('app'), { serviceName: null });
+    assert.deepEqual(failed, { ok: false, items: [], error: 'Confluence search returned HTTP 401', status: 401 });
+    assert.deepEqual(await probeRunbooks(fakeRequester('app')), { ok: false, httpStatus: 401 });
+    const source = readFileSync(new URL('../src/lib/sources.js', import.meta.url), 'utf8');
+    const probe = source.slice(source.indexOf('export async function probeRunbooks'), source.indexOf('/**', source.indexOf('export async function probeRunbooks')));
+    assert.match(probe, /await fetchRunbooks\(requester, \{ serviceName: null \}\)/);
+    assert.ok(!probe.includes('requestConfluence'), 'no second copy of the request');
   });
 
   test('the runbook probe returns dates only: no title, id or link', async () => {

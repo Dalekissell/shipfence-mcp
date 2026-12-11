@@ -168,10 +168,20 @@ describe('release board', () => {
   test('the resolver reads the project from the Forge context and never from the payload', () => {
     assert.match(resolver, /const projectKey = context\?\.extension\?\.project\?\.key;/);
     assert.ok(!/payload/.test(code(resolver)));
-    // The permission check is made as the viewer, and the gates are read as the app.
-    assert.match(resolver, /viewerCanBrowseProject\(api\.asUser\(\), projectKey\)/);
-    assert.match(resolver, /runGatesForReleases\(projectKey, \{ reader: api\.asApp\(\), via: VIA \}\)/);
-    assert.ok(resolver.indexOf('viewerCanBrowseProject(api.asUser()') < resolver.indexOf('runGatesForReleases(projectKey'));
+    // The permission check is made as the viewer and the gates are read as the app. The check
+    // is handed to the board, which asks it first, inside its own time budget.
+    assert.match(resolver, /const canBrowse = \(key\) => viewerCanBrowseProject\(api\.asUser\(\), key\);/);
+    assert.match(resolver, /runGatesForReleases\(projectKey, \{ reader: api\.asApp\(\), via: VIA, canBrowse \}\)/);
+    const gate = read('src/lib/gate.js');
+    const board = gate.slice(gate.indexOf('export async function runGatesForReleases'));
+    assert.ok(board.indexOf('canBrowse(projectKey)') > 0);
+    for (const read of ['loadPolicyForRun()', 'jiraBaseUrl(reader)', 'fetchVersions(reader', 'fetchBlockers(reader']) {
+      assert.ok(board.indexOf('canBrowse(projectKey)') < board.indexOf(read), read);
+    }
+    // Everything the board waits for goes through its budget.
+    for (const read of ['canBrowse(projectKey)', 'loadPolicyForRun()', 'jiraBaseUrl(reader)', 'fetchVersions(reader', 'readIncidents(reader', 'fetchRunbooks(reader', 'fetchBlockers(reader, { projectKey }', 'fetchBlockers(reader, { projectKey, versionId', 'loadOverrides(target, now)']) {
+      assert.ok(board.includes(`within(() => ${read}`) || board.includes(`within(() => Promise.resolve().then(() => ${read}`), read);
+    }
   });
 
   test('the slab and the detail are the issue panel\'s own; the board decides no label, order or count itself', () => {
@@ -196,6 +206,24 @@ describe('release board', () => {
     const timers = [...code(board).matchAll(/setInterval\(([^;]+);/g)].map((m) => m[1]);
     assert.deepEqual(timers, ['() => setNow(Date.now()), TICK_MS)']);
     assert.ok(!/setTimeout/.test(code(board)));
+  });
+
+  test('the one read the clock can start is for an override that has ended, once for each, as on the issue panel', () => {
+    assert.match(board, /const reloadedFor = useRef\(''\);/);
+    assert.match(board, /const ended = board \? endedOverrides\(board\.rows, now\)\.join\(' '\) : '';/);
+    assert.match(board, /if \(ended === '' \|\| reloadedFor\.current === ended\) return;\s*reloadedFor\.current = ended;\s*load\(\);/);
+    // Two effects call load: opening the page, and an ended override. Nothing else does on its own.
+    const effects = [...code(board).matchAll(/useEffect\(\(\) => \{([\s\S]*?)\n  \}, \[[^\]]*\]\);/g)].map((m) => m[1]);
+    assert.equal(effects.filter((body) => /\bload\(\)/.test(body)).length, 2);
+  });
+
+  test('times are in the text, the empty state has its heading level, and the dialog puts the verdict above the cards', () => {
+    assert.ok(!board.includes('Tooltip'));
+    assert.match(board, /Results are from \{relativeTime\(board\.checkedAt, now\)\} \(\{utcTime\(board\.checkedAt\)\}\)\./);
+    assert.match(board, /header="No unreleased versions"\s+headingLevel=\{2\}/);
+    assert.match(board, /<GateDetail gate=\{row\.gate\} error=\{row\.gate \? null : row\.error\} headingLevel="h2"/);
+    assert.match(board, /<VerdictSlab gate=\{row\.gate\} now=\{now\} headingLevel="h3" \/>/);
+    assert.match(board, /Overrides are recorded on an issue, in its ShipFence panel\./);
   });
 
   test('every state has its own words, and the icons, colours and lozenges are ones this version has', () => {
@@ -232,6 +260,13 @@ describe('admin page', () => {
     // The rows arrive worded from the app: the page holds no probe logic and no fix text.
     assert.ok(!admin.includes("from '../policy/health.js'"));
     assert.match(admin, /const look = HEALTH_LOOK\[row\.status\] \|\| HEALTH_LOOK\.fail;/);
+  });
+  test('the setup check drops an answer that arrives after it has left the page, and shows its time in the text', () => {
+    const section = admin.slice(admin.indexOf('function SetupCheck()'), admin.indexOf('function Field('));
+    assert.match(section, /const onPage = useRef\(true\);/);
+    assert.match(section, /const res = await call\('healthCheck'\);\s*if \(!onPage\.current\) return;/);
+    assert.match(section, /return \(\) => \{\s*onPage\.current = false;\s*\};/);
+    assert.match(section, /Checked \{ago\(check\.checkedAt\)\} \(\{utc\(check\.checkedAt\)\}\)\./);
   });
   test('the form is set before the state, so the page never renders a state without its form', () => {
     assert.match(admin, /setForm\(toForm\(res\.data\.policy\)\);\s*setState\(res\.data\);/);

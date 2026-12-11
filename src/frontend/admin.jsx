@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import ForgeReconciler, {
   Box,
   Button,
@@ -204,9 +204,13 @@ function SetupCheck() {
   const [error, setError] = useState(null);
   const [checking, setChecking] = useState(true);
 
+  // False once this section has left the page. An answer that arrives after that is dropped.
+  const onPage = useRef(true);
+
   const run = async () => {
     setChecking(true);
     const res = await call('healthCheck');
+    if (!onPage.current) return;
     setChecking(false);
     if (res.ok) {
       setError(null);
@@ -219,7 +223,11 @@ function SetupCheck() {
   };
 
   useEffect(() => {
+    onPage.current = true;
     run();
+    return () => {
+      onPage.current = false;
+    };
   }, []);
 
   return (
@@ -246,11 +254,9 @@ function SetupCheck() {
         )}
         {check && (
           <>
-            <Tooltip content={utc(check.checkedAt)}>
-              <Text color="color.text.subtle">
-                {check.summary.line} Checked {ago(check.checkedAt)}.
-              </Text>
-            </Tooltip>
+            <Text color="color.text.subtle">
+              {check.summary.line} Checked {ago(check.checkedAt)} ({utc(check.checkedAt)}).
+            </Text>
             <Stack space="space.100">
               {check.rows.map((row) => (
                 <SetupRow key={row.id} row={row} />
