@@ -180,7 +180,7 @@ Conversation starters:
 
 A Jira admin can add the validator "ShipFence release gate" to a workflow transition. While the gate for the issue being moved is BLOCKED, the validator tells Jira to refuse the transition, with a message giving the score, the blocking rules and up to three item keys per rule. The message never contains issue summaries or page titles.
 
-Put it on the transition that means "ship", such as Done to Released, not on one that ordinary work uses, such as a shared Done or Create. The gate looks at the whole release, or the whole project when the issue has no fix version, so on a shared transition every issue in the release is held back while any blocker is open.
+Put it on the transition that means "ship", such as Done to Released, not on one that ordinary work uses, such as a shared Done or Create. The gate looks at the whole release, or the whole project when the issue has no fix version, and at anything linked to the issue. So on a shared transition every issue in the release is held back while any blocker is open.
 
 An issue never blocks its own transition, so a single open blocker can still be closed. The panel and MCP tools still count it. Under the default policy, which allows no open blockers, two open blockers on a shared transition hold each other back. The ways out are an audited override, removing the blocker label, changing the priority, or moving the validator to the ship transition.
 
