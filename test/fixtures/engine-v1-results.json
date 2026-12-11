@@ -1,0 +1,2690 @@
+{
+ "clean release": {
+  "verdict": "PASS",
+  "verdictLabel": "PASS",
+  "rawVerdict": "PASS",
+  "score": 100,
+  "failedRules": [],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "no service name": {
+  "verdict": "PASS",
+  "verdictLabel": "PASS",
+  "rawVerdict": "PASS",
+  "score": 100,
+  "failedRules": [],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents.",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": null,
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "one blocker": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s); policy allows 0."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-1: SQL injection in login",
+    "url": "https://x/browse/A-1"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "BLOCK",
+    "code": "OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s); policy allows 0.",
+    "evidence": [
+     {
+      "id": "A-1",
+      "safeLabel": "A-1",
+      "label": "A-1: SQL injection in login",
+      "url": "https://x/browse/A-1"
+     }
+    ]
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "two blockers": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "2 open blocker issue(s); policy allows 0."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-1: SQL injection in login",
+    "url": "https://x/browse/A-1"
+   },
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-2: Secret in logs",
+    "url": "https://x/browse/A-2"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "BLOCK",
+    "code": "OPEN_BLOCKERS",
+    "message": "2 open blocker issue(s); policy allows 0.",
+    "evidence": [
+     {
+      "id": "A-1",
+      "safeLabel": "A-1",
+      "label": "A-1: SQL injection in login",
+      "url": "https://x/browse/A-1"
+     },
+     {
+      "id": "A-2",
+      "safeLabel": "A-2",
+      "label": "A-2: Secret in logs",
+      "url": "https://x/browse/A-2"
+     }
+    ]
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "blocker within the allowance": {
+  "verdict": "WARN",
+  "verdictLabel": "WARN",
+  "rawVerdict": "WARN",
+  "score": 85,
+  "failedRules": [],
+  "warnings": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s), within the allowance of 1."
+   }
+  ],
+  "evidenceLinks": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-1: SQL injection in login",
+    "url": "https://x/browse/A-1"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "WARN",
+    "code": "OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s), within the allowance of 1.",
+    "evidence": [
+     {
+      "id": "A-1",
+      "safeLabel": "A-1",
+      "label": "A-1: SQL injection in login",
+      "url": "https://x/browse/A-1"
+     }
+    ]
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 1,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "active P1 and P2": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "message": "1 active P1 incident(s) for service \"payments\"."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "label": "OPS-1 [P1]: Card processor outage",
+    "url": "https://x/browse/OPS-1"
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "label": "OPS-2 [P2]: Slow refunds",
+    "url": "https://x/browse/OPS-2"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "BLOCK",
+    "code": "ACTIVE_P1",
+    "message": "1 active P1 incident(s) for service \"payments\".",
+    "evidence": [
+     {
+      "id": "OPS-1",
+      "safeLabel": "OPS-1 [P1]",
+      "label": "OPS-1 [P1]: Card processor outage",
+      "url": "https://x/browse/OPS-1"
+     },
+     {
+      "id": "OPS-2",
+      "safeLabel": "OPS-2 [P2]",
+      "label": "OPS-2 [P2]: Slow refunds",
+      "url": "https://x/browse/OPS-2"
+     }
+    ]
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "active P2 only": {
+  "verdict": "WARN",
+  "verdictLabel": "WARN",
+  "rawVerdict": "WARN",
+  "score": 85,
+  "failedRules": [],
+  "warnings": [
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "message": "1 active P2 incident(s) for service \"payments\"."
+   }
+  ],
+  "evidenceLinks": [
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "label": "OPS-2 [P2]: Slow refunds",
+    "url": "https://x/browse/OPS-2"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "WARN",
+    "code": "ACTIVE_P2",
+    "message": "1 active P2 incident(s) for service \"payments\".",
+    "evidence": [
+     {
+      "id": "OPS-2",
+      "safeLabel": "OPS-2 [P2]",
+      "label": "OPS-2 [P2]: Slow refunds",
+      "url": "https://x/browse/OPS-2"
+     }
+    ]
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "P1 with blocking turned off": {
+  "verdict": "WARN",
+  "verdictLabel": "WARN",
+  "rawVerdict": "WARN",
+  "score": 85,
+  "failedRules": [],
+  "warnings": [
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "message": "1 active P1 incident(s) for service \"payments\" (blocking disabled by policy)."
+   }
+  ],
+  "evidenceLinks": [
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "label": "OPS-1 [P1]: Card processor outage",
+    "url": "https://x/browse/OPS-1"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "WARN",
+    "code": "ACTIVE_P1",
+    "message": "1 active P1 incident(s) for service \"payments\" (blocking disabled by policy).",
+    "evidence": [
+     {
+      "id": "OPS-1",
+      "safeLabel": "OPS-1 [P1]",
+      "label": "OPS-1 [P1]: Card processor outage",
+      "url": "https://x/browse/OPS-1"
+     }
+    ]
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": false,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "P2 with the warning turned off": {
+  "verdict": "PASS",
+  "verdictLabel": "PASS",
+  "rawVerdict": "PASS",
+  "score": 100,
+  "failedRules": [],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": false,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "incident check off": {
+  "verdict": "PASS",
+  "verdictLabel": "PASS",
+  "rawVerdict": "PASS",
+  "score": 100,
+  "failedRules": [],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "INCIDENT_CHECK_OFF",
+    "message": "Not checked: the incident check is turned off in policy.",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": false,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "no incident type on the site": {
+  "verdict": "WARN",
+  "verdictLabel": "WARN",
+  "rawVerdict": "WARN",
+  "score": 85,
+  "failedRules": [],
+  "warnings": [
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "message": "Incidents were not checked: no issue type named in incidentIssueTypes exists on this site. Correct the names, or turn off the incident check, on the ShipFence policy page."
+   }
+  ],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "WARN",
+    "code": "NO_INCIDENT_TYPE",
+    "message": "Incidents were not checked: no issue type named in incidentIssueTypes exists on this site. Correct the names, or turn off the incident check, on the ShipFence policy page.",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "stale runbook": {
+  "verdict": "WARN",
+  "verdictLabel": "WARN",
+  "rawVerdict": "WARN",
+  "score": 85,
+  "failedRules": [],
+  "warnings": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "message": "Freshest runbook is stale: 45 day(s) old, limit 30 days."
+   }
+  ],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (45 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "WARN",
+    "code": "STALE_RUNBOOK",
+    "message": "Freshest runbook is stale: 45 day(s) old, limit 30 days.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (45 day(s) old)",
+      "label": "Payments rollback runbook (45 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "no runbook": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "message": "No rollback runbook found in Confluence."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "BLOCK",
+    "code": "NO_RUNBOOK",
+    "message": "No rollback runbook found in Confluence.",
+    "evidence": []
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "no runbook, not required": {
+  "verdict": "PASS",
+  "verdictLabel": "PASS",
+  "rawVerdict": "PASS",
+  "score": 100,
+  "failedRules": [],
+  "warnings": [],
+  "evidenceLinks": [],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No runbook found; not required by policy.",
+    "evidence": []
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": false,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "runbook with no date": {
+  "verdict": "WARN",
+  "verdictLabel": "WARN",
+  "rawVerdict": "WARN",
+  "score": 85,
+  "failedRules": [],
+  "warnings": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "message": "Freshest runbook is stale: last-updated date unknown, limit 30 days."
+   }
+  ],
+  "evidenceLinks": [],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "WARN",
+    "code": "STALE_RUNBOOK",
+    "message": "Freshest runbook is stale: last-updated date unknown, limit 30 days.",
+    "evidence": [
+     {
+      "id": "2",
+      "safeLabel": "Runbook page (last-updated date unknown)",
+      "label": "Rollback (last-updated date unknown)",
+      "url": null
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "jira unreadable": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "Could not verify: jira lookup failed (Jira search returned HTTP 503)."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "BLOCK",
+    "code": "SOURCE_UNAVAILABLE",
+    "message": "Could not verify: jira lookup failed (Jira search returned HTTP 503).",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "A source could not be read. Overrides never cover that.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "incidents unreadable": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "message": "Could not verify: incidents lookup failed (request failed)."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "BLOCK",
+    "code": "SOURCE_UNAVAILABLE",
+    "message": "Could not verify: incidents lookup failed (request failed).",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "A source could not be read. Overrides never cover that.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "confluence unreadable": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "message": "Could not verify: confluence lookup failed (unknown error)."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "BLOCK",
+    "code": "SOURCE_UNAVAILABLE",
+    "message": "Could not verify: confluence lookup failed (unknown error).",
+    "evidence": []
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "A source could not be read. Overrides never cover that.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "every source unreadable": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 0,
+  "failedRules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "Could not verify: jira lookup failed (unknown error)."
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "message": "Could not verify: incidents lookup failed (unknown error)."
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "message": "Could not verify: confluence lookup failed (unknown error)."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "BLOCK",
+    "code": "SOURCE_UNAVAILABLE",
+    "message": "Could not verify: jira lookup failed (unknown error).",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "BLOCK",
+    "code": "SOURCE_UNAVAILABLE",
+    "message": "Could not verify: incidents lookup failed (unknown error).",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "BLOCK",
+    "code": "SOURCE_UNAVAILABLE",
+    "message": "Could not verify: confluence lookup failed (unknown error).",
+    "evidence": []
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "A source could not be read. Overrides never cover that.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "unreadable source, fail open": {
+  "verdict": "WARN",
+  "verdictLabel": "WARN",
+  "rawVerdict": "WARN",
+  "score": 85,
+  "failedRules": [],
+  "warnings": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "Could not verify: jira lookup failed (503)."
+   }
+  ],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "WARN",
+    "code": "SOURCE_UNAVAILABLE",
+    "message": "Could not verify: jira lookup failed (503).",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": false,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "everything failing": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 0,
+  "failedRules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "2 open blocker issue(s); policy allows 0."
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "message": "1 active P1 incident(s) for service \"payments\"."
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "message": "No rollback runbook found in Confluence."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-1: SQL injection in login",
+    "url": "https://x/browse/A-1"
+   },
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-2: Secret in logs",
+    "url": "https://x/browse/A-2"
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "label": "OPS-1 [P1]: Card processor outage",
+    "url": "https://x/browse/OPS-1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "BLOCK",
+    "code": "OPEN_BLOCKERS",
+    "message": "2 open blocker issue(s); policy allows 0.",
+    "evidence": [
+     {
+      "id": "A-1",
+      "safeLabel": "A-1",
+      "label": "A-1: SQL injection in login",
+      "url": "https://x/browse/A-1"
+     },
+     {
+      "id": "A-2",
+      "safeLabel": "A-2",
+      "label": "A-2: Secret in logs",
+      "url": "https://x/browse/A-2"
+     }
+    ]
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "BLOCK",
+    "code": "ACTIVE_P1",
+    "message": "1 active P1 incident(s) for service \"payments\".",
+    "evidence": [
+     {
+      "id": "OPS-1",
+      "safeLabel": "OPS-1 [P1]",
+      "label": "OPS-1 [P1]: Card processor outage",
+      "url": "https://x/browse/OPS-1"
+     }
+    ]
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "BLOCK",
+    "code": "NO_RUNBOOK",
+    "message": "No rollback runbook found in Confluence.",
+    "evidence": []
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "override covers the blocker": {
+  "verdict": "PASS",
+  "verdictLabel": "PASS (OVERRIDDEN)",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s); policy allows 0."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-1: SQL injection in login",
+    "url": "https://x/browse/A-1"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "BLOCK",
+    "code": "OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s); policy allows 0.",
+    "evidence": [
+     {
+      "id": "A-1",
+      "safeLabel": "A-1",
+      "label": "A-1: SQL injection in login",
+      "url": "https://x/browse/A-1"
+     }
+    ]
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Audited override by Ana until 2026-12-10T16:00:00.000Z: CAB approved hotfix",
+    "evidence": []
+   }
+  ],
+  "override": {
+   "id": "o1",
+   "approver": "Ana",
+   "recordedBy": "acc-1",
+   "reason": "CAB approved hotfix",
+   "expiresAt": "2026-12-10T16:00:00.000Z"
+  },
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "override does not cover a new blocker": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "2 open blocker issue(s); policy allows 0."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-1: SQL injection in login",
+    "url": "https://x/browse/A-1"
+   },
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-2: Secret in logs",
+    "url": "https://x/browse/A-2"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "BLOCK",
+    "code": "OPEN_BLOCKERS",
+    "message": "2 open blocker issue(s); policy allows 0.",
+    "evidence": [
+     {
+      "id": "A-1",
+      "safeLabel": "A-1",
+      "label": "A-1: SQL injection in login",
+      "url": "https://x/browse/A-1"
+     },
+     {
+      "id": "A-2",
+      "safeLabel": "A-2",
+      "label": "A-2: Secret in logs",
+      "url": "https://x/browse/A-2"
+     }
+    ]
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "An override is on file but does not cover the current failures. A new override is needed.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "override on file, not needed": {
+  "verdict": "PASS",
+  "verdictLabel": "PASS",
+  "rawVerdict": "PASS",
+  "score": 100,
+  "failedRules": [],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Valid override on file, not needed.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "override expired": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s); policy allows 0."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-1: SQL injection in login",
+    "url": "https://x/browse/A-1"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "BLOCK",
+    "code": "OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s); policy allows 0.",
+    "evidence": [
+     {
+      "id": "A-1",
+      "safeLabel": "A-1",
+      "label": "A-1: SQL injection in login",
+      "url": "https://x/browse/A-1"
+     }
+    ]
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "override for another target": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s); policy allows 0."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-1: SQL injection in login",
+    "url": "https://x/browse/A-1"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "BLOCK",
+    "code": "OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s); policy allows 0.",
+    "evidence": [
+     {
+      "id": "A-1",
+      "safeLabel": "A-1",
+      "label": "A-1: SQL injection in login",
+      "url": "https://x/browse/A-1"
+     }
+    ]
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "overrides disabled by policy": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s); policy allows 0."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "label": "A-1: SQL injection in login",
+    "url": "https://x/browse/A-1"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "BLOCK",
+    "code": "OPEN_BLOCKERS",
+    "message": "1 open blocker issue(s); policy allows 0.",
+    "evidence": [
+     {
+      "id": "A-1",
+      "safeLabel": "A-1",
+      "label": "A-1: SQL injection in login",
+      "url": "https://x/browse/A-1"
+     }
+    ]
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Overrides disabled by policy.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": false,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "override never covers an unreadable source": {
+  "verdict": "BLOCK",
+  "verdictLabel": "BLOCK",
+  "rawVerdict": "BLOCK",
+  "score": 60,
+  "failedRules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "message": "Could not verify: jira lookup failed (unknown error)."
+   }
+  ],
+  "warnings": [],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "BLOCK",
+    "code": "SOURCE_UNAVAILABLE",
+    "message": "Could not verify: jira lookup failed (unknown error).",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "A source could not be read. Overrides never cover that.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "invalid stored values for version 1 keys": {
+  "verdict": "PASS",
+  "verdictLabel": "PASS",
+  "rawVerdict": "PASS",
+  "score": 100,
+  "failedRules": [],
+  "warnings": [
+   {
+    "rule": "POLICY_CONFIG",
+    "message": "Invalid policy values ignored (defaults used): maxOpenBlockers, blockerLabels, failClosed."
+   }
+  ],
+  "evidenceLinks": [
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (3 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active P1/P2 incidents for service \"payments\".",
+    "evidence": []
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "Runbook found, 3 day(s) old.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (3 day(s) old)",
+      "label": "Payments rollback runbook (3 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "SHIP-1",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ },
+ "project target with a stale runbook warning": {
+  "verdict": "WARN",
+  "verdictLabel": "WARN",
+  "rawVerdict": "WARN",
+  "score": 70,
+  "failedRules": [],
+  "warnings": [
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "message": "1 active P2 incident(s) for service \"payments\"."
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "message": "Freshest runbook is stale: 31 day(s) old, limit 30 days."
+   }
+  ],
+  "evidenceLinks": [
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "label": "OPS-2 [P2]: Slow refunds",
+    "url": "https://x/browse/OPS-2"
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "label": "Payments rollback runbook (31 day(s) old)",
+    "url": "https://x/wiki/1"
+   }
+  ],
+  "rules": [
+   {
+    "rule": "NO_OPEN_BLOCKERS",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No open blocker or security-critical issues.",
+    "evidence": []
+   },
+   {
+    "rule": "NO_ACTIVE_INCIDENTS",
+    "status": "WARN",
+    "code": "ACTIVE_P2",
+    "message": "1 active P2 incident(s) for service \"payments\".",
+    "evidence": [
+     {
+      "id": "OPS-2",
+      "safeLabel": "OPS-2 [P2]",
+      "label": "OPS-2 [P2]: Slow refunds",
+      "url": "https://x/browse/OPS-2"
+     }
+    ]
+   },
+   {
+    "rule": "RUNBOOK_FRESHNESS",
+    "status": "WARN",
+    "code": "STALE_RUNBOOK",
+    "message": "Freshest runbook is stale: 31 day(s) old, limit 30 days.",
+    "evidence": [
+     {
+      "id": "1",
+      "safeLabel": "Runbook page (31 day(s) old)",
+      "label": "Payments rollback runbook (31 day(s) old)",
+      "url": "https://x/wiki/1"
+     }
+    ]
+   },
+   {
+    "rule": "OVERRIDE_CHECK",
+    "status": "PASS",
+    "code": "OK",
+    "message": "No active override.",
+    "evidence": []
+   }
+  ],
+  "override": null,
+  "target": "release:SHIP:v2.4.0",
+  "serviceName": "payments",
+  "policy": {
+   "maxOpenBlockers": 0,
+   "blockerPriorities": [
+    "Highest",
+    "Blocker"
+   ],
+   "blockerLabels": [
+    "security-critical"
+   ],
+   "blockOnActiveP1": true,
+   "warnOnActiveP2": true,
+   "requireRollbackRunbook": true,
+   "maxStaleDocDays": 30,
+   "allowOverrides": true,
+   "maxOverrideHours": 72,
+   "allowMcpOverrides": true,
+   "failClosed": true,
+   "checkIncidents": true,
+   "incidentProjectKeys": [],
+   "incidentIssueTypes": [
+    "Incident",
+    "[System] Incident"
+   ]
+  },
+  "evaluatedAt": "2026-12-10T12:00:00.000Z"
+ }
+}

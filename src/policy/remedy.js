@@ -1,6 +1,7 @@
 // Fixed wording for people and agents about why a gate refused. Pure: no Forge imports.
 // Messages carry rule names, counts and item keys only, never issue summaries or page titles,
-// because they are shown to whoever attempts a transition.
+// because they are shown to whoever attempts a transition. A change freeze message names the
+// window: that name is policy, which every caller may read, not product data.
 
 export const TRANSITION_MESSAGE_LIMIT = 400;
 
@@ -8,6 +9,8 @@ const RULE_NAMES = {
   NO_OPEN_BLOCKERS: 'No open blockers',
   NO_ACTIVE_INCIDENTS: 'No active incidents',
   RUNBOOK_FRESHNESS: 'Rollback runbook fresh',
+  CHANGE_FREEZE: 'No change freeze',
+  RELEASE_SCOPE_COMPLETE: 'Release scope complete',
 };
 
 const NEXT_STEP = 'Open the ShipFence panel on this issue for the evidence.';

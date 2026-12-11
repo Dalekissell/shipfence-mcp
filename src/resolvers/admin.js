@@ -7,7 +7,7 @@ import Resolver from '@forge/resolver';
 import api from '@forge/api';
 import { DEFAULT_POLICY, normalizePolicy } from '../policy/defaults.js';
 import { parsePolicyForm } from '../policy/admin.js';
-import { loadStoredPolicy, loadPolicyHistory, savePolicy, resetPolicy } from '../lib/store.js';
+import { loadStoredPolicy, loadPolicyHistory, savePolicy, saveFreezeWindows, resetPolicy } from '../lib/store.js';
 import { viewerIsJiraAdmin } from '../lib/sources.js';
 
 const resolver = new Resolver();
@@ -24,13 +24,20 @@ const adminOnly = (fn) => async (req) => {
   } catch (e) {
     const known = KNOWN_CODES.has(e.code);
     if (!known) console.error('admin resolver failed', e.name);
-    return { ok: false, error: known ? e.message : 'ShipFence could not complete the request. Try again.', invalid: e.invalid || [] };
+    return {
+      ok: false,
+      code: known ? e.code : 'ERROR',
+      error: known ? e.message : 'ShipFence could not complete the request. Try again.',
+      invalid: e.invalid || [],
+    };
   }
 };
 
 const state = async () => {
-  const { policy, invalid } = normalizePolicy(await loadStoredPolicy());
-  return { policy, invalid, defaults: DEFAULT_POLICY, history: await loadPolicyHistory() };
+  // `blocking` is the part of `invalid` with no safe default: those rules block every gate
+  // until an admin saves a valid value.
+  const { policy, invalid, blocking } = normalizePolicy(await loadStoredPolicy());
+  return { policy, invalid, blocking, defaults: DEFAULT_POLICY, history: await loadPolicyHistory() };
 };
 
 resolver.define('getPolicy', adminOnly(state));
@@ -38,8 +45,22 @@ resolver.define('getPolicy', adminOnly(state));
 resolver.define(
   'savePolicy',
   adminOnly(async ({ payload, context }) => {
-    // The form sends every setting, so a save is a full replacement and nothing is left implicit.
+    // The form sends every setting on the Policy tab, so nothing there is left implicit.
+    // Change freeze windows are not part of this save: the store keeps the stored windows
+    // and ignores any the payload carries, so a page loaded earlier cannot delete a window.
     await savePolicy(parsePolicyForm(payload?.policy), { by: context?.accountId || null });
+    return state();
+  }),
+);
+
+// One change freeze window is added, edited or deleted per call, from its own tab. The
+// change is applied to the windows as stored at that moment. Ids are made on the server.
+// `clear-invalid` is the one other operation: the explicit repair for stored windows that
+// cannot be read, accepted only then.
+resolver.define(
+  'saveFreezeWindows',
+  adminOnly(async ({ payload, context }) => {
+    await saveFreezeWindows(payload?.operation, { by: context?.accountId || null });
     return state();
   }),
 );

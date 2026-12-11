@@ -14,6 +14,7 @@
 
 import api from '@forge/api';
 import { normalizePolicy } from '../policy/defaults.js';
+import { ENGINE_VERSION } from '../policy/engine.js';
 import { parseGateInput } from '../policy/inputs.js';
 import { redactForCaller, evidenceIssueKeys } from '../policy/redact.js';
 import { runGate, recordOverride } from '../lib/gate.js';
@@ -92,14 +93,16 @@ export async function evaluateReleaseGate(payload = {}, context) {
 // know why a release blocks. Only the change history (who changed it) is admin-only.
 export async function getPolicyRules() {
   try {
-    const { policy, invalid } = normalizePolicy(await loadStoredPolicy());
+    const { policy, invalid, blocking } = normalizePolicy(await loadStoredPolicy());
     const lastChange = (await loadPolicyHistory())[0];
     return {
       policy,
       invalidStoredKeys: invalid,
+      // Invalid stored keys with no safe default: their rule blocks until an admin fixes them.
+      blockingStoredKeys: blocking,
       policyLastChangedAt: lastChange ? lastChange.at : null,
       engine: 'deterministic',
-      version: 1,
+      version: ENGINE_VERSION,
     };
   } catch (e) {
     console.error('get-policy-rules failed', e.name);

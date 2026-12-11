@@ -7,14 +7,19 @@
 // Links are permission-checked by Jira and Confluence when opened.
 // Returned only for issues in `visibleIds`: the issue summary.
 // Never returned: Confluence page titles (there is no per-caller check for them here).
+// Always returned: change freeze window names and times. They are policy, which every
+// caller may read (get-policy-rules), not product data.
 // The override reason is returned only when the gated issue itself is visible.
+//
+// Each evidence item says what it is (`kind`: issue, page or window). Only `issue` ids are
+// Jira issue keys, so only they are ever sent to a visibility check. An item of an unknown
+// kind is treated like a page: its text is withheld.
 // Pure: no Forge imports.
 
 export function evidenceIssueKeys(result) {
   const keys = new Set();
   for (const r of result.rules) {
-    if (r.rule === 'RUNBOOK_FRESHNESS') continue;
-    for (const e of r.evidence) keys.add(String(e.id));
+    for (const e of r.evidence) if (e.kind === 'issue') keys.add(String(e.id));
   }
   return [...keys].sort();
 }
@@ -22,8 +27,9 @@ export function evidenceIssueKeys(result) {
 export function redactForCaller(result, { visibleIds, targetVisible = false }) {
   const visible = visibleIds instanceof Set ? visibleIds : new Set(visibleIds || []);
   let hidden = false;
-  const labelFor = (rule, e) => {
-    if (rule !== 'RUNBOOK_FRESHNESS' && visible.has(String(e.id))) return e.label;
+  const labelFor = (e) => {
+    if (e.kind === 'window') return e.label;
+    if (e.kind === 'issue' && visible.has(String(e.id))) return e.label;
     hidden = true;
     return e.safeLabel ?? String(e.id);
   };
@@ -31,7 +37,7 @@ export function redactForCaller(result, { visibleIds, targetVisible = false }) {
   const rules = result.rules.map((r) => ({
     ...r,
     message: r.rule === 'OVERRIDE_CHECK' && result.override && !targetVisible ? 'Audited override on file.' : r.message,
-    evidence: r.evidence.map((e) => ({ id: e.id, label: labelFor(r.rule, e), url: e.url })),
+    evidence: r.evidence.map((e) => ({ kind: e.kind, id: e.id, label: labelFor(e), url: e.url })),
   }));
   const byUrl = new Map();
   for (const r of rules) for (const e of r.evidence) if (e.url) byUrl.set(e.url, e.label);

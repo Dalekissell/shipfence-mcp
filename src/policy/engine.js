@@ -4,14 +4,25 @@
 // clock (`now`) and normalised evidence, so the same inputs always give the same verdict.
 // No LLM is involved in pass/warn/block.
 
-import { normalizePolicy } from './defaults.js';
+import { normalizePolicy, utcInstant } from './defaults.js';
 
+// Version 2 added the change-freeze and release-scope rules. Results for situations that
+// version 1 already covered are unchanged.
+export const ENGINE_VERSION = 2;
+
+// Listed in evaluation order. The order is fixed: it is part of the result.
 export const RULES = Object.freeze({
   NO_OPEN_BLOCKERS: 'NO_OPEN_BLOCKERS',
   NO_ACTIVE_INCIDENTS: 'NO_ACTIVE_INCIDENTS',
   RUNBOOK_FRESHNESS: 'RUNBOOK_FRESHNESS',
+  CHANGE_FREEZE: 'CHANGE_FREEZE',
+  RELEASE_SCOPE_COMPLETE: 'RELEASE_SCOPE_COMPLETE',
   OVERRIDE_CHECK: 'OVERRIDE_CHECK',
 });
+
+// What an evidence item points at. Only `issue` ids are Jira issue keys: redaction and
+// per-caller visibility checks act on those and on nothing else (policy/redact.js).
+export const KIND = Object.freeze({ ISSUE: 'issue', PAGE: 'page', WINDOW: 'window' });
 
 export const STATUS = Object.freeze({ PASS: 'PASS', WARN: 'WARN', BLOCK: 'BLOCK' });
 
@@ -26,12 +37,26 @@ export const CODE = Object.freeze({
   ACTIVE_P2: 'ACTIVE_P2',
   NO_RUNBOOK: 'NO_RUNBOOK',
   STALE_RUNBOOK: 'STALE_RUNBOOK',
+  FREEZE_ACTIVE: 'FREEZE_ACTIVE',
+  UNFINISHED_WORK: 'UNFINISHED_WORK',
+  RELEASE_SCOPE_NOT_CHECKED: 'RELEASE_SCOPE_NOT_CHECKED',
+  POLICY_INVALID: 'POLICY_INVALID',
 });
+
+/**
+ * Reasons an override can never excuse. Nobody can accept a risk they cannot see (an
+ * unreadable source), and an invalid stored policy value is fixed on the policy page, not
+ * waved through release by release. This is the one place that decides it: coverage, the
+ * override check and `canOverride` on the result all read this list.
+ */
+export const NEVER_COVERABLE = Object.freeze([CODE.SOURCE_UNAVAILABLE, CODE.POLICY_INVALID]);
+const neverCoverable = (r) => NEVER_COVERABLE.includes(r.code);
 
 // Score penalties per rule outcome. Fixed table so the score is reproducible.
 export const PENALTY = Object.freeze({ BLOCK: 40, WARN: 15, PASS: 0 });
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const NEXT_FREEZE_NOTICE_MS = 7 * DAY_MS;
 
 const lower = (s) => String(s ?? '').trim().toLowerCase();
 const isDone = (item) => lower(item.statusCategory) === 'done';
@@ -54,6 +79,24 @@ function failedSourceResult(rule, name, sources, policy) {
     status: policy.failClosed ? STATUS.BLOCK : STATUS.WARN,
     code: CODE.SOURCE_UNAVAILABLE,
     message: `Could not verify: ${name} lookup failed (${error}).`,
+    evidence: [],
+  };
+}
+
+const issueEvidence = (i) => ({
+  kind: KIND.ISSUE,
+  id: String(i.key),
+  safeLabel: String(i.key),
+  label: `${i.key}: ${i.summary ?? ''}`.trim(),
+  url: i.url ?? null,
+});
+
+function invalidPolicyResult(rule, key) {
+  return {
+    rule,
+    status: STATUS.BLOCK,
+    code: CODE.POLICY_INVALID,
+    message: `The stored policy value for ${key} is not valid, so this rule blocks. A Jira admin must correct it on the ShipFence policy page.`,
     evidence: [],
   };
 }
@@ -88,7 +131,7 @@ export function evaluateBlockers(issues, policy, sources = {}) {
   const open = (issues || [])
     .filter((i) => !isDone(i) && isBlockerIssue(i, policy))
     .sort((a, b) => String(a.key).localeCompare(String(b.key)));
-  const evidence = open.map((i) => ({ id: String(i.key), safeLabel: String(i.key), label: `${i.key}: ${i.summary ?? ''}`.trim(), url: i.url ?? null }));
+  const evidence = open.map(issueEvidence);
 
   if (open.length === 0) {
     return { rule, status: STATUS.PASS, code: CODE.OK, message: 'No open blocker or security-critical issues.', evidence };
@@ -149,7 +192,7 @@ export function evaluateIncidents(incidents, policy, serviceName, sources = {}) 
   const p1 = active.filter((i) => i.severity === 'P1');
   const p2 = active.filter((i) => i.severity === 'P2');
   const scope = serviceName ? ` for service "${serviceName}"` : '';
-  const ev = (list) => list.map((i) => ({ id: String(i.key), safeLabel: `${i.key} [${i.severity}]`, label: `${i.key} [${i.severity}]: ${i.summary ?? ''}`.trim(), url: i.url ?? null }));
+  const ev = (list) => list.map((i) => ({ kind: KIND.ISSUE, id: String(i.key), safeLabel: `${i.key} [${i.severity}]`, label: `${i.key} [${i.severity}]: ${i.summary ?? ''}`.trim(), url: i.url ?? null }));
 
   if (p1.length > 0 && policy.blockOnActiveP1) {
     return { rule, status: STATUS.BLOCK, code: CODE.ACTIVE_P1, message: `${p1.length} active P1 incident(s)${scope}.`, evidence: ev([...p1, ...p2]) };
@@ -188,7 +231,7 @@ export function evaluateRunbook(docs, policy, now, sources = {}) {
 
   const freshest = list[0];
   const age = Number.isFinite(freshest.ageDays) ? `${freshest.ageDays} day(s) old` : 'last-updated date unknown';
-  const evidence = [{ id: String(freshest.id ?? freshest.title), safeLabel: `Runbook page (${age})`, label: `${freshest.title} (${age})`, url: freshest.url ?? null }];
+  const evidence = [{ kind: KIND.PAGE, id: String(freshest.id ?? freshest.title), safeLabel: `Runbook page (${age})`, label: `${freshest.title} (${age})`, url: freshest.url ?? null }];
 
   if (freshest.ageDays > policy.maxStaleDocDays) {
     return {
@@ -203,7 +246,142 @@ export function evaluateRunbook(docs, policy, now, sources = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// Rule 4: OVERRIDE_CHECK
+// Rule 4: CHANGE_FREEZE
+// ---------------------------------------------------------------------------
+// Window ids are plain ASCII, compared by code unit so the order never depends on a locale.
+const byId = (a, b) => (String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0);
+const utcText = (t) => {
+  const iso = new Date(t).toISOString();
+  return `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+};
+
+/**
+ * A window is active when `from <= now < to`: the start instant is inside the freeze, the
+ * end instant is not. All times are UTC. `policyInvalid` is true when the stored
+ * freezeWindows value could not be used; the rule then blocks rather than run with no windows.
+ */
+export function evaluateFreeze(policy, now, policyInvalid = false) {
+  const rule = RULES.CHANGE_FREEZE;
+  if (policyInvalid) return invalidPolicyResult(rule, 'freezeWindows');
+
+  const t = toTime(now);
+  if (!Array.isArray(policy.freezeWindows)) return invalidPolicyResult(rule, 'freezeWindows');
+  const windows = policy.freezeWindows
+    .map((w) => ({ ...w, fromMs: utcInstant(w?.from), toMs: utcInstant(w?.to) }))
+    .sort(byId);
+  // The engine always passes a normalised policy. A window without two readable instants
+  // can only come from a direct call with raw data, and it must not read as "not active".
+  if (windows.some((w) => Number.isNaN(w.fromMs) || Number.isNaN(w.toMs))) return invalidPolicyResult(rule, 'freezeWindows');
+  const active = windows.filter((w) => w.fromMs <= t && t < w.toMs);
+
+  if (active.length > 0) {
+    const named = active.slice(0, 3).map((w) => `"${w.name}" until ${utcText(w.toMs)}`);
+    const more = active.length > 3 ? `; and ${active.length - 3} more` : '';
+    return {
+      rule,
+      status: STATUS.BLOCK,
+      code: CODE.FREEZE_ACTIVE,
+      message:
+        active.length === 1
+          ? `Change freeze "${active[0].name}" is active until ${utcText(active[0].toMs)}.`
+          : `${active.length} change freezes are active: ${named.join('; ')}${more}.`,
+      evidence: active.map((w) => ({
+        kind: KIND.WINDOW,
+        id: String(w.id),
+        safeLabel: String(w.id),
+        label: `${w.name} (until ${utcText(w.toMs)})`,
+        url: null,
+      })),
+    };
+  }
+
+  const next = windows
+    .filter((w) => w.fromMs > t && w.fromMs - t <= NEXT_FREEZE_NOTICE_MS)
+    .sort((a, b) => a.fromMs - b.fromMs || byId(a, b))[0];
+  const message = next
+    ? `No change freeze is active. Next: "${next.name}" starts ${utcText(next.fromMs)}.`
+    : 'No change freeze is active.';
+  return { rule, status: STATUS.PASS, code: CODE.OK, message, evidence: [] };
+}
+
+// ---------------------------------------------------------------------------
+// Rule 5: RELEASE_SCOPE_COMPLETE
+// ---------------------------------------------------------------------------
+export const RELEASE_NAME_MAX = 255;
+// Control characters (C0, DEL, C1), line and paragraph separators, and the characters that
+// reorder text.
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * A fix version name as this rule compares and prints it: unprintable characters removed,
+ * trimmed, at most 255 characters. Empty when nothing usable is left. The result is only
+ * ever compared in code and shown in a message. It is never put in a query.
+ */
+export function releaseName(value) {
+  if (typeof value !== 'string') return '';
+  return [...value.replace(UNPRINTABLE, '').trim()].slice(0, RELEASE_NAME_MAX).join('');
+}
+
+// The whole name must match, after the same clean-up and case folding on both sides.
+const inRelease = (issue, release) => (issue.fixVersions || []).some((v) => lower(releaseName(v)) === lower(release));
+
+/**
+ * Open issues that carry the release's fix version, against `maxUnfinishedIssues`. Issues
+ * that are in scope only because they are linked to the gated issue do not count. Uses the
+ * issues the blocker search already returned, so it adds no Jira call.
+ *
+ * `releaseTag` is a fix version name. It may be one the gate would not put in a query (see
+ * lib/gate.js); here it is only compared with each issue's own fix version names.
+ *
+ * The gated issue itself is not counted: it is the item being asked about and is open by
+ * definition, so counting it would make a limit of 0 impossible to meet. Blockers are
+ * different: an open blocker that is the gated issue still blocks (see evaluateBlockers).
+ */
+export function evaluateReleaseScope(issues, policy, releaseTag, sources = {}, policyInvalid = false, gatedIssueKey = null) {
+  const rule = RULES.RELEASE_SCOPE_COMPLETE;
+  if (policyInvalid) return invalidPolicyResult(rule, 'maxUnfinishedIssues');
+
+  const notChecked = (why) => ({ rule, status: STATUS.PASS, code: CODE.RELEASE_SCOPE_NOT_CHECKED, message: `Not checked: ${why}`, evidence: [] });
+  if (policy.maxUnfinishedIssues === null) return notChecked('no unfinished-work limit is set in policy.');
+  // The engine always passes a normalised policy. Anything else here is raw data from a
+  // direct call, and a limit that is not a count must not read as "within the limit".
+  if (!Number.isInteger(policy.maxUnfinishedIssues) || policy.maxUnfinishedIssues < 0) return invalidPolicyResult(rule, 'maxUnfinishedIssues');
+  // The issue has a fix version, but its name could not be read. A limit is set, so this must
+  // not read as "no release": it is the same result as any source that could not be read.
+  if (sourceFailed(sources, 'release')) return failedSourceResult(rule, 'release', sources, policy);
+  if (releaseTag === null || releaseTag === undefined || releaseTag === '') return notChecked('this gate has no release in scope.');
+  const release = releaseName(releaseTag);
+  if (release === '') {
+    return failedSourceResult(rule, 'release', { release: { error: 'the fix version name has no usable characters' } }, policy);
+  }
+  if (sourceFailed(sources, 'jira')) return failedSourceResult(rule, 'jira', sources, policy);
+
+  const open = (issues || [])
+    .filter((i) => !isDone(i) && inRelease(i, release) && !(gatedIssueKey && i.key === gatedIssueKey))
+    .sort((a, b) => String(a.key).localeCompare(String(b.key)));
+  const limit = policy.maxUnfinishedIssues;
+  const apart = gatedIssueKey ? `, not counting ${gatedIssueKey}` : '';
+
+  if (open.length > limit) {
+    return {
+      rule,
+      status: STATUS.BLOCK,
+      code: CODE.UNFINISHED_WORK,
+      message: `${open.length} unfinished issue(s) in release "${release}"${apart}; policy allows ${limit}.`,
+      evidence: open.map(issueEvidence),
+    };
+  }
+  return {
+    rule,
+    status: STATUS.PASS,
+    code: CODE.OK,
+    message: `${open.length} unfinished issue(s) in release "${release}"${apart}, within the limit of ${limit}.`,
+    evidence: [],
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Rule 6: OVERRIDE_CHECK
 // ---------------------------------------------------------------------------
 export function isOverrideValid(override, target, now) {
   if (!override || typeof override !== 'object') return false;
@@ -224,10 +402,11 @@ export function isOverrideValid(override, target, now) {
  * A source that could not be read is never coverable. Nobody can accept a risk they cannot
  * see, and such an override would also excuse every later outage. Whether an unreadable
  * source blocks at all is a policy decision (`failClosed`), not a per-release exception.
+ * An invalid stored policy value is never coverable either (see NEVER_COVERABLE).
  */
 export function coverageFor(ruleResults) {
   return (ruleResults || [])
-    .filter((r) => r.status === STATUS.BLOCK && r.code !== CODE.SOURCE_UNAVAILABLE)
+    .filter((r) => r.status === STATUS.BLOCK && !neverCoverable(r))
     .map((r) => ({ rule: r.rule, code: r.code, ids: r.evidence.map((e) => e.id).sort() }));
 }
 
@@ -241,7 +420,7 @@ export function overrideCovers(override, ruleResults) {
   const blocking = (ruleResults || []).filter((r) => r.status === STATUS.BLOCK);
   if (blocking.length === 0) return false;
   return blocking.every((r) => {
-    if (r.code === CODE.SOURCE_UNAVAILABLE) return false;
+    if (neverCoverable(r)) return false;
     const c = covers.find((x) => x && x.rule === r.rule && x.code === r.code);
     if (!c) return false;
     const allowed = new Set(Array.isArray(c.ids) ? c.ids : []);
@@ -259,6 +438,28 @@ export function findActiveOverride(overrides, target, now, ruleResults) {
   return valid[0] || null;
 }
 
+/**
+ * Why an override cannot be recorded on this gate result right now, in plain words, or null
+ * when it can. It reads `canOverride`, so the panel form, the MCP tool and the record path
+ * all follow the one decision made in evaluateGate.
+ */
+export function overrideRefusal(result) {
+  if (result && result.canOverride === true) return null;
+  const blocking = ((result && result.rules) || []).filter((r) => r.status === STATUS.BLOCK);
+  const never = [];
+  if (blocking.some((r) => r.code === CODE.POLICY_INVALID)) {
+    never.push('a stored policy value is not valid, and a Jira admin must correct it on the ShipFence policy page first');
+  }
+  if (blocking.some((r) => r.code === CODE.SOURCE_UNAVAILABLE)) {
+    never.push('a source could not be read, and an override never covers what could not be checked');
+  }
+  if (never.length > 0) return never.join('; ');
+  if (blocking.length === 0) return 'nothing to override: the gate is not blocked';
+  if (!result.policy || result.policy.allowOverrides !== true) return 'overrides are disabled by policy';
+  if (result.override) return 'an override already covers the current failures';
+  return 'the gate cannot be overridden right now';
+}
+
 // ---------------------------------------------------------------------------
 // Aggregate
 // ---------------------------------------------------------------------------
@@ -273,23 +474,27 @@ export function scoreFor(results) {
  * @param {object} input
  * @param {string} input.target      override target, e.g. "SHIP-12" or "release:SHIP:v2.4.0"
  * @param {string} [input.serviceName]
+ * @param {string} [input.releaseTag]  release in scope, if any (fix version name)
+ * @param {string} [input.gatedIssueKey] the issue being gated, if the gate is for one issue
  * @param {object} [input.policy]    stored policy (normalised here)
  * @param {Date|string|number} input.now
- * @param {Array}  [input.issues]    [{key, summary, priority, labels, statusCategory, url}]
+ * @param {Array}  [input.issues]    [{key, summary, priority, labels, fixVersions, statusCategory, url}]
  * @param {Array}  [input.incidents] [{key, summary, severity|priority|labels, services, statusCategory, url}]
  * @param {Array}  [input.docs]      [{id, title, lastUpdated, url}]
  * @param {Array}  [input.overrides] [{id, target, approver, reason, createdAt, expiresAt, covers}]
- * @param {object} [input.sources]   {jira|incidents|confluence: {ok, error}}
+ * @param {object} [input.sources]   {jira|incidents|confluence|release: {ok, error}}
  */
 export function evaluateGate(input) {
-  const { target, serviceName = null, now, issues, incidents, docs, overrides, sources = {} } = input || {};
+  const { target, serviceName = null, releaseTag = null, gatedIssueKey = null, now, issues, incidents, docs, overrides, sources = {} } = input || {};
   if (Number.isNaN(toTime(now))) throw new TypeError('evaluateGate: `now` must be a valid date');
-  const { policy, invalid } = normalizePolicy(input && input.policy);
+  const { policy, invalid, blocking } = normalizePolicy(input && input.policy);
 
   const ruleResults = [
     evaluateBlockers(issues, policy, sources),
     evaluateIncidents(incidents, policy, serviceName, sources),
     evaluateRunbook(docs, policy, now, sources),
+    evaluateFreeze(policy, now, blocking.includes('freezeWindows')),
+    evaluateReleaseScope(issues, policy, releaseTag, sources, blocking.includes('maxUnfinishedIssues'), typeof gatedIssueKey === 'string' && gatedIssueKey !== '' ? gatedIssueKey : null),
   ];
 
   const score = scoreFor(ruleResults);
@@ -297,11 +502,15 @@ export function evaluateGate(input) {
   const warned = ruleResults.some((r) => r.status === STATUS.WARN);
   const rawVerdict = blocked ? STATUS.BLOCK : warned ? STATUS.WARN : STATUS.PASS;
 
-  // Rule 4. An override only applies to a blocked gate, and only to the failures it was
-  // approved for. A raw WARN stays WARN: nothing needs excusing.
+  // Override check. An override only applies to a blocked gate, and only to the failures it
+  // was approved for. A raw WARN stays WARN: nothing needs excusing.
   const onFile = policy.allowOverrides ? (overrides || []).filter((o) => isOverrideValid(o, target, now)) : [];
   const active = blocked ? findActiveOverride(onFile, target, now, ruleResults) : null;
   const overridden = Boolean(active);
+  const blockingResults = ruleResults.filter((r) => r.status === STATUS.BLOCK);
+  // True only when an override could be recorded right now: the gate is blocked, nothing
+  // already excuses it, policy allows overrides and every blocking reason is coverable.
+  const canOverride = blocked && !overridden && policy.allowOverrides && !blockingResults.some(neverCoverable);
 
   let overrideMessage;
   if (overridden) {
@@ -310,6 +519,8 @@ export function evaluateGate(input) {
     overrideMessage = 'Overrides disabled by policy.';
   } else if (blocked && ruleResults.some((r) => r.status === STATUS.BLOCK && r.code === CODE.SOURCE_UNAVAILABLE)) {
     overrideMessage = 'A source could not be read. Overrides never cover that.';
+  } else if (blockingResults.some((r) => r.code === CODE.POLICY_INVALID)) {
+    overrideMessage = 'A stored policy value is not valid. Overrides never cover that.';
   } else if (onFile.length > 0 && blocked) {
     overrideMessage = 'An override is on file but does not cover the current failures. A new override is needed.';
   } else if (onFile.length > 0) {
@@ -326,8 +537,10 @@ export function evaluateGate(input) {
   const warnings = ruleResults
     .filter((r) => r.status === STATUS.WARN)
     .map((r) => ({ rule: r.rule, message: r.message }));
-  if (invalid.length > 0) {
-    warnings.push({ rule: 'POLICY_CONFIG', message: `Invalid policy values ignored (defaults used): ${invalid.join(', ')}.` });
+  // Keys in `blocking` are not listed here: no default is used for them, their rule blocks.
+  const defaulted = invalid.filter((key) => !blocking.includes(key));
+  if (defaulted.length > 0) {
+    warnings.push({ rule: 'POLICY_CONFIG', message: `Invalid policy values ignored (defaults used): ${defaulted.join(', ')}.` });
   }
 
   const seen = new Set();
@@ -351,6 +564,7 @@ export function evaluateGate(input) {
     warnings,
     evidenceLinks,
     rules,
+    canOverride,
     override: overridden
       ? {
           id: active.id,
@@ -385,7 +599,7 @@ export function buildOverride({ target, approver, reason, expiresHours, now, id,
   const t = toTime(now);
   if (Number.isNaN(t)) errors.push('now must be a valid date');
   if (!Array.isArray(covers) || covers.length === 0) {
-    errors.push('nothing to override: the gate is not blocked, or it is blocked only because a source could not be read');
+    errors.push('nothing to override: the gate is not blocked, or it is blocked only for a reason an override never covers');
   }
   if (errors.length) {
     const err = new Error(`Invalid override: ${errors.join('; ')}.`);

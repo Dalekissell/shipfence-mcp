@@ -26,6 +26,8 @@ const RULE_NAMES = {
   NO_OPEN_BLOCKERS: 'No open blockers',
   NO_ACTIVE_INCIDENTS: 'No active incidents',
   RUNBOOK_FRESHNESS: 'Rollback runbook fresh',
+  CHANGE_FREEZE: 'No change freeze',
+  RELEASE_SCOPE_COMPLETE: 'Release scope complete',
   OVERRIDE_CHECK: 'Override check',
 };
 
@@ -156,10 +158,6 @@ function ScopeLine({ scope }) {
   return <Text size="small">Checked: {parts.join(' · ')}</Text>;
 }
 
-// An unreadable source can never be overridden, so the form is not offered for it.
-const canOverride = (gate) =>
-  gate.policy.allowOverrides && gate.rules.every((r) => r.status !== 'BLOCK' || r.code !== 'SOURCE_UNAVAILABLE');
-
 function App() {
   const [gate, setGate] = useState(null);
   const [error, setError] = useState(null);
@@ -196,7 +194,8 @@ function App() {
         </LoadingButton>
         {gate && <Text size="small">Evaluated {gate.evaluatedAt} · deterministic policy, no AI in the verdict</Text>}
       </Inline>
-      {gate && gate.verdict === 'BLOCK' && canOverride(gate) && <OverrideForm onDone={run} />}
+      {/* The engine decides whether an override can be recorded; the panel only reads it. */}
+      {gate && gate.canOverride === true && <OverrideForm onDone={run} />}
     </Stack>
   );
 }
