@@ -1,4 +1,7 @@
-<img src="docs/brand/janus-lockup.svg" alt="Janus" width="360">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/janus-lockup-dark.svg">
+  <img src="docs/brand/janus-lockup.svg" alt="Janus" width="360">
+</picture>
 
 Two faces. One verdict.
 
